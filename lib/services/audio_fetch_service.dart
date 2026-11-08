@@ -4,6 +4,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../models/track.dart';
 import '../models/album.dart';
+import '../models/artist.dart';
 import '../models/search_engine_response.dart';
 import 'fetch/yt_utils.dart';
 import 'fetch/yt_music_innertube_service.dart';
@@ -128,6 +129,12 @@ class AudioFetchService {
       _innertubeService.getArtistChannelDetails(artistName, artistId: artistId);
 
   // --- Search Delegations ---
+
+  Future<List<Track>> searchInnerTubeMusicTracks(String query, {int limit = 3}) =>
+      _searchService.searchInnerTubeMusicTracks(query, limit: limit);
+
+  Future<List<Artist>> searchInnerTubeArtists(String query, {int limit = 5}) =>
+      _searchService.searchInnerTubeArtists(query, limit: limit);
 
   Future<List<Track>> searchOnlineTracks(String query, {int limit = 3}) =>
       _searchService.searchOnlineTracks(query, limit: limit);

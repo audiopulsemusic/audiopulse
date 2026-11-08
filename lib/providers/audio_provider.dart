@@ -523,7 +523,7 @@ class AudioProvider extends ChangeNotifier {
   // Playback Control Actions
   Future<void> playTrack(Track track, [List<Track>? newQueue]) async {
     if (kDebugMode && AudioPlayerService.enableAudioLogs) {
-      debugPrint('[AudioProvider] 🕵️‍♂️ appel de playTrack avec: ${track.title}\nStackTrace:\n${StackTrace.current}');
+      debugPrint('[AudioProvider] ▶️ Lecture demandée: ${track.title} (${track.artist})');
     }
     
     if (_isDisposed) return;

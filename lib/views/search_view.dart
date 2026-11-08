@@ -104,6 +104,30 @@ class _SearchViewState extends State<SearchView> {
       final persisted = audio.searchController;
       if (persisted.query.isEmpty || persisted.results.isEmpty) return;
       final Map<String, Track> uniqueMap = {};
+      for (final artist in persisted.results.artists) {
+        final key = artist.name.trim().toLowerCase();
+        if (key.isEmpty || uniqueMap.containsKey(key)) continue;
+        final matchingTrack = persisted.results.tracks.where((t) {
+          final aLower = t.artist.trim().toLowerCase();
+          return aLower == key || (artist.id.isNotEmpty && t.artistId == artist.id);
+        }).firstOrNull;
+        uniqueMap[key] = matchingTrack != null
+            ? (artist.avatarUrl.isNotEmpty && matchingTrack.artistAvatarUrl.isEmpty
+                ? matchingTrack.copyWith(artistAvatarUrl: artist.avatarUrl)
+                : matchingTrack)
+            : Track(
+                id: 'artist_candidate_${artist.id.isNotEmpty ? artist.id : key}',
+                title: artist.bio.isNotEmpty ? artist.bio : 'Artiste Officiel',
+                artist: artist.name,
+                artistId: artist.id,
+                album: 'Artiste Officiel',
+                duration: 0,
+                coverUrl: artist.avatarUrl,
+                audioUrl: '',
+                artistAvatarUrl: artist.avatarUrl,
+                source: 'music',
+              );
+      }
       for (final track in persisted.results.tracks) {
         final key = track.artist.trim().toLowerCase();
         if (key.isNotEmpty && !uniqueMap.containsKey(key)) {
@@ -118,13 +142,9 @@ class _SearchViewState extends State<SearchView> {
                targetedArtist.contains(t.artist.toLowerCase()) ||
                t.artist.toLowerCase().contains(targetedArtist))
       ).take(3).toList();
-      final displayed = artistTracks.length >= 3
+      final displayed = artistTracks.isNotEmpty
           ? artistTracks
           : [...artistTracks, ...persisted.results.tracks.where((t) => !artistTracks.contains(t)).take(3 - artistTracks.length)];
-
-      final top2Tracks = persisted.results.tracks.take(2).toList();
-      final hasMultipleArtistsInTop2 = top2Tracks.length >= 2 &&
-          top2Tracks[0].artist.trim().toLowerCase() != top2Tracks[1].artist.trim().toLowerCase();
 
       setState(() {
         _searchController.text = persisted.query;
@@ -134,7 +154,7 @@ class _SearchViewState extends State<SearchView> {
         _searchResults = persisted.results;
         _onlineResults = displayed.isNotEmpty ? displayed : persisted.results.tracks.take(3).toList();
         _uniqueCandidateArtists = candidates;
-        _showArtistSelector = hasMultipleArtistsInTop2 && candidates.length > 1;
+        _showArtistSelector = candidates.length > 1;
         _isSearchingOnline = persisted.status == SearchStatus.loading;
         _targetedTrack = persisted.selectedArtistTrack;
         _artistReleases = persisted.artistReleases;
@@ -207,16 +227,36 @@ class _SearchViewState extends State<SearchView> {
     final targetedArtistName = track.artist.trim().toLowerCase();
 
     // 1. Filter up to 3 tracks for this specific targeted artist, excluding youtube tracks which have their own card
-    final mainTracks = allTracks.where((t) => t.source != 'youtube').toList();
-    final artistTracks = mainTracks.where(
+    final mainTracks = allTracks.where((t) => t.source != 'youtube' && !t.id.startsWith('artist_candidate_')).toList();
+    var artistTracks = mainTracks.where(
       (t) => t.artist.trim().toLowerCase() == targetedArtistName ||
              (track.artistId.isNotEmpty && t.artistId == track.artistId) ||
              t.artist.toLowerCase().contains(targetedArtistName) ||
              targetedArtistName.contains(t.artist.toLowerCase())
     ).take(3).toList();
 
+    // Si l'utilisateur clique sur un artiste issu de la recherche d'artistes en parallèle dont les morceaux
+    // ne sont pas encore dans la liste locale, on récupère ses 3 top titres sur YouTube Music.
+    if (artistTracks.isEmpty && localResults == null && track.artist.trim().isNotEmpty) {
+      try {
+        final fetchedTracks = await AudioFetchService.instance.searchInnerTubeMusicTracks(
+          track.artist.trim(),
+          limit: 3,
+        );
+        if (fetchedTracks.isNotEmpty) {
+          artistTracks = fetchedTracks.map((t) {
+            return t.copyWith(
+              artistId: t.artistId.isNotEmpty ? t.artistId : track.artistId,
+              artistAvatarUrl: track.artistAvatarUrl.isNotEmpty ? track.artistAvatarUrl : t.artistAvatarUrl,
+              source: 'music',
+            );
+          }).toList();
+        }
+      } catch (_) {}
+    }
+
     final List<Track> displayedTracks;
-    if (artistTracks.length >= 3 || localResults != null) {
+    if (artistTracks.isNotEmpty || localResults != null) {
       displayedTracks = artistTracks.isNotEmpty ? artistTracks : mainTracks.take(3).toList();
     } else {
       final remaining = mainTracks.where((t) => !artistTracks.contains(t)).take(3 - artistTracks.length);
@@ -428,8 +468,32 @@ class _SearchViewState extends State<SearchView> {
         tracks: combinedTracks,
       );
 
-      // Déduplication par artiste unique parmi tous les résultats
+      // Fusionner les artistes issus de la recherche parallèle d'artistes + ceux des morceaux
       final Map<String, Track> uniqueMap = {};
+      for (final artist in mergedResults.artists) {
+        final key = artist.name.trim().toLowerCase();
+        if (key.isEmpty || uniqueMap.containsKey(key)) continue;
+        final matchingTrack = mergedResults.tracks.where((t) {
+          final aLower = t.artist.trim().toLowerCase();
+          return aLower == key || (artist.id.isNotEmpty && t.artistId == artist.id);
+        }).firstOrNull;
+        uniqueMap[key] = matchingTrack != null
+            ? (artist.avatarUrl.isNotEmpty && matchingTrack.artistAvatarUrl.isEmpty
+                ? matchingTrack.copyWith(artistAvatarUrl: artist.avatarUrl)
+                : matchingTrack)
+            : Track(
+                id: 'artist_candidate_${artist.id.isNotEmpty ? artist.id : key}',
+                title: artist.bio.isNotEmpty ? artist.bio : 'Artiste Officiel',
+                artist: artist.name,
+                artistId: artist.id,
+                album: 'Artiste Officiel',
+                duration: 0,
+                coverUrl: artist.avatarUrl,
+                audioUrl: '',
+                artistAvatarUrl: artist.avatarUrl,
+                source: 'music',
+              );
+      }
       for (final track in mergedResults.tracks) {
         final key = track.artist.trim().toLowerCase();
         if (key.isNotEmpty && !uniqueMap.containsKey(key)) {
@@ -437,16 +501,13 @@ class _SearchViewState extends State<SearchView> {
         }
       }
       final uniqueList = uniqueMap.values.toList();
-      final top2 = mergedResults.tracks.take(2).toList();
-      final hasMultipleArtistsInTop2 = top2.length >= 2 &&
-          top2[0].artist.trim().toLowerCase() != top2[1].artist.trim().toLowerCase();
 
       if (mounted && searchGen == _searchGeneration) {
         setState(() {
           _searchResults = mergedResults;
           _isSearchingOnline = false;
           _uniqueCandidateArtists = uniqueList;
-          _showArtistSelector = hasMultipleArtistsInTop2 && uniqueList.length > 1;
+          _showArtistSelector = uniqueList.length > 1;
         });
       }
 
@@ -891,10 +952,10 @@ class _SearchViewState extends State<SearchView> {
                   child: Row(
                     children: [
                       AppNetworkImage(
-                        imageUrl: track.coverUrl,
+                        imageUrl: track.artistAvatarUrl.isNotEmpty ? track.artistAvatarUrl : track.coverUrl,
                         width: 44,
                         height: 44,
-                        borderRadius: 10,
+                        borderRadius: 22,
                       ),
                       const SizedBox(width: 10),
                       Expanded(

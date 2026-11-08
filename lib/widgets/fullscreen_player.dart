@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import 'package:palette_generator/palette_generator.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
 import '../models/track.dart';
@@ -47,16 +46,11 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
       return;
     }
 
-    PaletteGenerator.fromImageProvider(
-      NetworkImage(coverUrl),
-      size: const Size(60, 60),
-      maximumColorCount: 8,
-    ).timeout(const Duration(seconds: 2)).then((palette) {
-      final color = palette.vibrantColor?.color ??
-                    palette.dominantColor?.color ??
-                    palette.lightVibrantColor?.color ??
-                    palette.mutedColor?.color ??
-                    fallback;
+    ColorScheme.fromImageProvider(
+      provider: ResizeImage(NetworkImage(coverUrl), width: 60, height: 60),
+      brightness: Brightness.dark,
+    ).timeout(const Duration(seconds: 2)).then((scheme) {
+      final color = scheme.primary;
       _paletteCache[coverUrl] = color;
       if (mounted) {
         setState(() => _extractedColor = color);

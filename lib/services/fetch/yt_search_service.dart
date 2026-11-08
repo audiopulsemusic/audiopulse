@@ -461,23 +461,172 @@ class YtSearchService {
     return [];
   }
 
+  /// Recherche dédiée d'artistes en parallèle sur la même source YouTube Music InnerTube.
+  /// Retourne les artistes officiels (ID, nom, avatar HD, audience) même sur des requêtes courtes ("mj", "jul", etc.).
+  Future<List<Artist>> searchInnerTubeArtists(String rawQuery, {int limit = 5}) async {
+    final cleanQuery = rawQuery.trim();
+    if (cleanQuery.isEmpty) return [];
+
+    final cacheKey = 'youtube:innertube_artists:${cleanQuery.toLowerCase()}';
+    final persisted = await DatabaseService.instance.readSearchCache(cacheKey);
+    if (persisted != null) {
+      try {
+        final list = (jsonDecode(persisted) as List)
+            .map((j) => Artist.fromJson(j as Map<String, dynamic>))
+            .toList();
+        if (list.isNotEmpty) return list.take(limit).toList();
+      } catch (_) {}
+    }
+
+    try {
+      final res = await http.post(
+        Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
+        headers: const {
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+          'Content-Type': 'application/json',
+          'Origin': 'https://music.youtube.com',
+        },
+        body: jsonEncode({
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240318.01.00',
+              'hl': 'fr',
+              'gl': 'FR',
+            }
+          },
+          'query': cleanQuery,
+          'params': 'EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D', // Filter for Artists on YTM
+        }),
+      ).timeout(const Duration(seconds: 5));
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final List<Artist> foundArtists = [];
+        final Set<String> seenArtistIds = {};
+
+        void extractArtists(dynamic obj) {
+          if (obj is Map<String, dynamic>) {
+            if (obj.containsKey('musicResponsiveListItemRenderer')) {
+              final renderer = obj['musicResponsiveListItemRenderer'] as Map<String, dynamic>;
+              final flexColumns = renderer['flexColumns'] as List<dynamic>? ?? [];
+              String name = '';
+              String subtitle = 'Artiste Officiel';
+
+              if (flexColumns.isNotEmpty) {
+                final runs = flexColumns[0]?['musicResponsiveListItemFlexColumnRenderer']?['text']?['runs'] as List<dynamic>?;
+                if (runs != null && runs.isNotEmpty) {
+                  name = (runs[0]['text'] as String? ?? '').trim();
+                }
+              }
+              if (flexColumns.length > 1) {
+                final runs = flexColumns[1]?['musicResponsiveListItemFlexColumnRenderer']?['text']?['runs'] as List<dynamic>?;
+                if (runs != null && runs.isNotEmpty) {
+                  final subText = runs.map((r) => r['text'] as String? ?? '').join().trim();
+                  if (subText.isNotEmpty) subtitle = subText;
+                }
+              }
+
+              final browseId = renderer['navigationEndpoint']?['browseEndpoint']?['browseId'] as String? ?? '';
+              final thumbs = renderer['thumbnail']?['musicThumbnailRenderer']?['thumbnail']?['thumbnails'] as List<dynamic>? ?? [];
+              String avatarUrl = thumbs.isNotEmpty ? (thumbs.last['url'] as String? ?? '') : '';
+              if (avatarUrl.contains('=')) {
+                avatarUrl = '${avatarUrl.split('=')[0]}=w400-h400-l90-rj';
+              }
+
+              final dedupKey = browseId.isNotEmpty ? browseId : name.toLowerCase();
+              if (name.isNotEmpty && dedupKey.isNotEmpty && !seenArtistIds.contains(dedupKey)) {
+                seenArtistIds.add(dedupKey);
+                foundArtists.add(Artist(
+                  id: browseId,
+                  name: name,
+                  avatarUrl: avatarUrl,
+                  bannerUrl: avatarUrl,
+                  bio: subtitle,
+                ));
+                if (avatarUrl.isNotEmpty) {
+                  unawaited(DatabaseService.instance.saveArtistIndex(
+                    name,
+                    artistId: browseId,
+                    avatarUrl: avatarUrl,
+                  ));
+                }
+              }
+              return;
+            }
+            for (final v in obj.values) {
+              extractArtists(v);
+            }
+          } else if (obj is List<dynamic>) {
+            for (final item in obj) {
+              extractArtists(item);
+            }
+          }
+        }
+
+        extractArtists(data);
+        if (foundArtists.isNotEmpty) {
+          unawaited(DatabaseService.instance.writeSearchCache(
+            cacheKey: cacheKey,
+            cacheType: 'youtube_innertube_artists',
+            queryText: cleanQuery,
+            payload: jsonEncode(foundArtists.map((a) => a.toJson()).toList()),
+            ttl: _searchCacheTtl,
+          ));
+          return foundArtists.take(limit).toList();
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('[InnerTubeArtistSearch] Error: $e');
+    }
+    return [];
+  }
+
   /// Complete unified search returning artists, albums, and tracks:
-  /// Up to 3 tracks = InnerTube YouTube Music (source: 'music')
-  /// Up to 5 next tracks = YouTube Video standard (source: 'youtube')
-  /// Total max = strictly 8 tracks!
+  /// Runs Artist search + Song search + YouTube Video search in parallel on the same source.
   Future<SearchEngineResponse> searchCatalog(String query) async {
     final rawQuery = query.trim();
     if (rawQuery.isEmpty) return SearchEngineResponse.empty();
 
-    // 1 & 2: Fetch simultaneously in parallel via Future.wait
-    // On ajoute un catchError pour empêcher qu'un crash de youtube_explode_dart ne tue la synchro
-    final results = await Future.wait([
-      searchInnerTubeMusicTracks(rawQuery, limit: 3).catchError((e) => <Track>[]),
-      searchOnlineTracks(rawQuery, limit: 5).catchError((e) => <Track>[]),
-    ]);
+    // 1, 2 & 3: Recherche en parallèle (Morceaux YTM + Artistes YTM + Vidéos YouTube)
+    final musicTracksFuture = searchInnerTubeMusicTracks(rawQuery, limit: 3).catchError((_) => <Track>[]);
+    final artistsFuture = searchInnerTubeArtists(rawQuery, limit: 5).catchError((_) => <Artist>[]);
+    final ytTracksFuture = searchOnlineTracks(rawQuery, limit: 5).catchError((_) => <Track>[]);
 
-    final musicTracks = results[0];
-    final ytTracks = results[1];
+    var musicTracks = await musicTracksFuture;
+    final directArtists = await artistsFuture;
+    final ytTracks = await ytTracksFuture;
+
+    // Si la recherche d'artistes en parallèle a trouvé un artiste majeur (ex: "mj" -> "Michael Jackson")
+    // mais que la recherche de chansons par titre n'a pas remonté ses morceaux, on récupère ses top titres
+    // sur la même source YouTube Music pour alimenter immédiatement la vue !
+    if (directArtists.isNotEmpty) {
+      final topArtist = directArtists.first;
+      final topArtistLower = topArtist.name.trim().toLowerCase();
+      final hasTopArtistInTracks = musicTracks.any((t) {
+        final aLower = t.artist.trim().toLowerCase();
+        return aLower == topArtistLower ||
+            aLower.contains(topArtistLower) ||
+            topArtistLower.contains(aLower) ||
+            (topArtist.id.isNotEmpty && t.artistId == topArtist.id);
+      });
+
+      if (!hasTopArtistInTracks) {
+        try {
+          final artistTopTracks = await searchInnerTubeMusicTracks(topArtist.name, limit: 3);
+          if (artistTopTracks.isNotEmpty) {
+            final enrichedArtistTracks = artistTopTracks.map((t) {
+              return t.copyWith(
+                artistId: t.artistId.isNotEmpty ? t.artistId : topArtist.id,
+                artistAvatarUrl: topArtist.avatarUrl,
+                source: 'music',
+              );
+            }).toList();
+            musicTracks = [...enrichedArtistTracks, ...musicTracks];
+          }
+        } catch (_) {}
+      }
+    }
 
     final List<Track> combinedTracks = [];
     final Set<String> seenIds = {};
@@ -500,17 +649,29 @@ class YtSearchService {
     final Set<String> seenArtists = {};
     final List<Artist> artists = [];
 
+    // 1. Priorité aux vrais profils d'artistes issus de la recherche d'artistes en parallèle
+    for (final directArtist in directArtists) {
+      final key = directArtist.name.trim().toLowerCase();
+      if (key.isNotEmpty && !seenArtists.contains(key)) {
+        seenArtists.add(key);
+        artists.add(directArtist);
+      }
+    }
+
+    // 2. Compléter avec les artistes des morceaux trouvés
     for (final track in combinedTracks) {
       final name = track.artist.trim();
       if (name.isNotEmpty && !seenArtists.contains(name.toLowerCase())) {
         seenArtists.add(name.toLowerCase());
-        String cachedAvatar = '';
-        try {
-          final cached = await DatabaseService.instance.findArtistByName(name);
-          if (cached != null && cached.avatarUrl.isNotEmpty) {
-            cachedAvatar = cached.avatarUrl;
-          }
-        } catch (_) {}
+        String cachedAvatar = track.artistAvatarUrl;
+        if (cachedAvatar.isEmpty) {
+          try {
+            final cached = await DatabaseService.instance.findArtistByName(name);
+            if (cached != null && cached.avatarUrl.isNotEmpty) {
+              cachedAvatar = cached.avatarUrl;
+            }
+          } catch (_) {}
+        }
 
         artists.add(Artist(
           id: track.artistId,
