@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -57,10 +59,12 @@ class BottomNavBar extends StatelessWidget {
     final activeView = context.select<AudioProvider, String>((a) => a.activeView);
     final ambientColor = hasTrack ? AppTheme.parseHexColor(track.ambientColor) : AppTheme.primaryPink;
 
+    final showImportTab = !kIsWeb && (Platform.isIOS || Platform.isMacOS);
     final navItems = [
       {'id': 'home', 'label': 'Bibliothèque', 'icon': LucideIcons.library},
       {'id': 'search', 'label': 'Recherche', 'icon': LucideIcons.search},
-      {'id': 'queueImport', 'label': 'Import', 'icon': LucideIcons.radio},
+      if (showImportTab)
+        {'id': 'queueImport', 'label': 'Import', 'icon': LucideIcons.download},
       {'id': 'share', 'label': 'Partager', 'icon': LucideIcons.qr_code},
       {'id': 'settings', 'label': 'Paramètres', 'icon': LucideIcons.settings},
     ];
