@@ -73,7 +73,7 @@ class SettingsView extends StatelessWidget {
                       ),
                     ),
                     const Text(
-                      'v1.0.0',
+                      'v1.0.1',
                       style: TextStyle(fontSize: 10, color: AppTheme.textSecondary, fontWeight: FontWeight.bold),
                     ),
                   ],
@@ -328,7 +328,7 @@ class SettingsView extends StatelessWidget {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'Audio Pulse',
-                  applicationVersion: '1.0.0',
+                  applicationVersion: '1.0.1',
                 ),
                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
                 child: Padding(
