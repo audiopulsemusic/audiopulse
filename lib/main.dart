@@ -22,9 +22,11 @@ import 'views/onboarding_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'widgets/apple_music_import_wizard.dart';
 import 'models/app_view.dart';
+import 'services/app_update_service.dart';
 import 'services/security/security_check_service.dart';
 import 'services/audio_handler_registry.dart';
 import 'services/audio_player_service.dart';
+import 'widgets/update_available_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -118,8 +120,18 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
       });
       if (hasSeen) {
         _requestNotificationPermissionPostFrame();
+        _checkForUpdatesPostFrame();
       }
     }
+  }
+
+  /// Vérifie de façon non bloquante les mises à jour GitHub (max 1 fois / 24h).
+  void _checkForUpdatesPostFrame() {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      final update = await AppUpdateService.instance.checkForUpdate();
+      if (!mounted || update == null) return;
+      await UpdateAvailableDialog.show(context, update);
+    });
   }
 
   /// Demande la permission `POST_NOTIFICATIONS` (Android 13+) uniquement après
@@ -184,6 +196,7 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
           if (!mounted) return;
           setState(() => _showOnboarding = false);
           _requestNotificationPermissionPostFrame();
+          _checkForUpdatesPostFrame();
 
           if (triggerImport) {
             WidgetsBinding.instance.addPostFrameCallback((_) {

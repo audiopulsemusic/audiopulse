@@ -9,6 +9,7 @@ import '../models/playlist.dart';
 import '../models/track.dart';
 import 'database_service.dart';
 import 'fuzzy_matcher.dart';
+import 'local_artwork_service.dart';
 
 class _BrowsableAlbumEntry {
   final String key;
@@ -211,7 +212,10 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       album: track.album.isNotEmpty ? track.album : 'Single',
       title: track.title,
       artist: track.artist,
-      artUri: track.coverUrl.isNotEmpty ? Uri.tryParse(track.coverUrl) : null,
+      artUri: LocalArtworkService.instance.resolveArtUri(
+        track.coverUrl,
+        localCoverPath: track.localCoverPath,
+      ),
       duration: track.duration > 0 ? Duration(seconds: track.duration) : null,
       playable: true,
       extras: <String, dynamic>{
@@ -224,13 +228,17 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
   MediaItem _playlistToMediaItem(Playlist playlist, {String? groupTitle}) {
     String cover = playlist.coverUrl;
-    if (cover.isEmpty) {
-      for (final track in playlist.tracks) {
-        if (track.coverUrl.isNotEmpty) {
-          cover = track.coverUrl;
-          break;
-        }
+    String? localCover;
+    for (final track in playlist.tracks) {
+      if (localCover == null &&
+          track.localCoverPath != null &&
+          track.localCoverPath!.isNotEmpty) {
+        localCover = track.localCoverPath;
       }
+      if (cover.isEmpty && track.coverUrl.isNotEmpty) {
+        cover = track.coverUrl;
+      }
+      if (cover.isNotEmpty && localCover != null) break;
     }
     final count = playlist.tracks.length;
     final encodedId = Uri.encodeComponent(playlist.id);
@@ -239,7 +247,10 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       id: '$playlistPrefix$encodedId',
       title: playlist.title,
       displaySubtitle: '$count ${count > 1 ? "titres" : "titre"}',
-      artUri: cover.isNotEmpty ? Uri.tryParse(cover) : null,
+      artUri: LocalArtworkService.instance.resolveArtUri(
+        cover,
+        localCoverPath: localCover,
+      ),
       playable: false,
       extras: <String, dynamic>{
         'playlistId': playlist.id,
@@ -252,6 +263,13 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   MediaItem _albumToMediaItem(_BrowsableAlbumEntry album, {String? groupTitle}) {
     final count = album.tracks.length;
     final encodedKey = Uri.encodeComponent(album.key);
+    String? localCover;
+    for (final track in album.tracks) {
+      if (track.localCoverPath != null && track.localCoverPath!.isNotEmpty) {
+        localCover = track.localCoverPath;
+        break;
+      }
+    }
 
     return MediaItem(
       id: '$albumPrefix$encodedKey',
@@ -259,7 +277,10 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       artist: album.artist,
       displaySubtitle:
           '${album.artist} • $count ${count > 1 ? "titres" : "titre"}',
-      artUri: album.coverUrl.isNotEmpty ? Uri.tryParse(album.coverUrl) : null,
+      artUri: LocalArtworkService.instance.resolveArtUri(
+        album.coverUrl,
+        localCoverPath: localCover,
+      ),
       playable: false,
       extras: <String, dynamic>{
         'albumKey': album.key,

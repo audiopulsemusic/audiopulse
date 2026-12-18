@@ -91,7 +91,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Verify the technical info dialog appears
-    expect(find.text('160 kbps (Mesuré)'), findsOneWidget);
+    expect(find.text('HI-FI • 160 kbps (Mesuré)'), findsOneWidget);
     expect(find.text('YouTube Music (Officiel)'), findsOneWidget);
 
     // Close dialog
@@ -171,7 +171,7 @@ void main() {
     // Bottom sheet content
     expect(find.text('Pulse Symphony'), findsOneWidget);
     expect(find.text('M'), findsOneWidget); // Source badge YouTube Music
-    expect(find.text('160 kbps'), findsOneWidget); // Bitrate badge
+    expect(find.text('HI-FI'), findsOneWidget); // Audio quality badge
     expect(find.text('Insérer juste après la lecture en cours'), findsOneWidget);
     expect(find.text('Placer à la fin de la file de lecture'), findsOneWidget);
     expect(find.text('Ajouter à une playlist'), findsNothing);

@@ -27,7 +27,7 @@ void main() {
 
         final streamInfo = await resolver.getAudioStreamInfo(videoId);
         expect(streamInfo, isNotNull);
-        expect(streamInfo!.size.totalBytes, greaterThan(0));
+        expect(streamInfo!.totalBytes, greaterThan(0));
 
         final audioSource = await resolver.resolveAudioSource(track);
         expect(audioSource, isNotNull);

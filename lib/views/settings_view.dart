@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
+import '../services/app_update_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/update_available_dialog.dart';
 
 class SettingsView extends StatelessWidget {
   const SettingsView({super.key});
@@ -73,7 +75,7 @@ class SettingsView extends StatelessWidget {
                       ),
                     ),
                     const Text(
-                      'v1.0.2',
+                      'v${AppUpdateService.currentVersion}',
                       style: TextStyle(fontSize: 10, color: AppTheme.textSecondary, fontWeight: FontWeight.bold),
                     ),
                   ],
@@ -328,9 +330,8 @@ class SettingsView extends StatelessWidget {
                 onTap: () => showLicensePage(
                   context: context,
                   applicationName: 'Audio Pulse',
-                  applicationVersion: '1.0.2',
+                  applicationVersion: AppUpdateService.currentVersion,
                 ),
-                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Row(
@@ -376,9 +377,77 @@ class SettingsView extends StatelessWidget {
                   ),
                 ),
               ),
+              const Divider(color: Color(0x14FFFFFF), height: 1),
+              InkWell(
+                onTap: () => _checkUpdateManually(context),
+                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: const Color(0x2210B981),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: const Icon(
+                          LucideIcons.refresh_cw,
+                          color: Color(0xFF34D399),
+                          size: 20,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Vérifier les mises à jour',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            SizedBox(height: 2),
+                            Text(
+                              'Rechercher une nouvelle version sur GitHub Releases.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _checkUpdateManually(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final update = await AppUpdateService.instance.checkForUpdate(force: true);
+    if (!context.mounted) return;
+    if (update != null) {
+      await UpdateAvailableDialog.show(
+        context,
+        update,
+        persistDismissal: false,
+      );
+      return;
+    }
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Audio Pulse v${AppUpdateService.currentVersion} est à jour.'),
       ),
     );
   }

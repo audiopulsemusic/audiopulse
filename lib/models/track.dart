@@ -1,3 +1,31 @@
+/// Audio quality tiers derived from measured true audio bitrate (in kbps).
+enum AudioQualityTier {
+  unmeasured,
+  eco,
+  hq,
+  hifi;
+
+  static AudioQualityTier fromBitrate(int kbps) {
+    if (kbps <= 0) return AudioQualityTier.unmeasured;
+    if (kbps < 96) return AudioQualityTier.eco;
+    if (kbps < 125) return AudioQualityTier.hq;
+    return AudioQualityTier.hifi;
+  }
+
+  String get badgeLabel {
+    switch (this) {
+      case AudioQualityTier.unmeasured:
+        return '';
+      case AudioQualityTier.eco:
+        return 'ECO';
+      case AudioQualityTier.hq:
+        return 'HQ';
+      case AudioQualityTier.hifi:
+        return 'HI-FI';
+    }
+  }
+}
+
 class Track {
   final String id;
   final String title;
@@ -14,13 +42,21 @@ class Track {
   final String ambientColor; // e.g. '#8B5CF6'
   final bool isDownloaded;
   final String? localFilePath;
+  final String? localCoverPath;
   final bool isFavorite;
   final String? lyrics;
   final String source; // 'music' (InnerTube YTM) or 'youtube' (YouTube Video)
-  final int bitrate; // in kbps (e.g. 128, 256, 320)
+  final int bitrate; // in kbps (e.g. 96, 130, 160)
   final String artistAvatarUrl;
 
   int get displayBitrate => bitrate;
+  AudioQualityTier get qualityTier => AudioQualityTier.fromBitrate(bitrate);
+
+  /// Returns the local cover file path when present, falling back to [coverUrl].
+  String get effectiveCoverUrl =>
+      (localCoverPath != null && localCoverPath!.isNotEmpty)
+          ? localCoverPath!
+          : coverUrl;
 
   Track({
     required this.id,
@@ -38,6 +74,7 @@ class Track {
     this.ambientColor = '#EC4899',
     this.isDownloaded = false,
     this.localFilePath,
+    this.localCoverPath,
     this.isFavorite = false,
     this.lyrics,
     this.source = 'music',
@@ -62,6 +99,8 @@ class Track {
     bool? isDownloaded,
     String? localFilePath,
     bool clearLocalFilePath = false,
+    String? localCoverPath,
+    bool clearLocalCoverPath = false,
     bool? isFavorite,
     String? lyrics,
     String? source,
@@ -84,6 +123,7 @@ class Track {
       ambientColor: ambientColor ?? this.ambientColor,
       isDownloaded: isDownloaded ?? this.isDownloaded,
       localFilePath: clearLocalFilePath ? null : (localFilePath ?? this.localFilePath),
+      localCoverPath: clearLocalCoverPath ? null : (localCoverPath ?? this.localCoverPath),
       isFavorite: isFavorite ?? this.isFavorite,
       lyrics: lyrics ?? this.lyrics,
       source: source ?? this.source,
@@ -109,6 +149,7 @@ class Track {
       ambientColor: json['ambientColor'] as String? ?? '#EC4899',
       isDownloaded: json['isDownloaded'] as bool? ?? false,
       localFilePath: json['localFilePath'] as String?,
+      localCoverPath: json['localCoverPath'] as String?,
       isFavorite: json['isFavorite'] as bool? ?? false,
       lyrics: json['lyrics'] as String?,
       source: json['source'] as String? ?? 'music',
@@ -134,6 +175,7 @@ class Track {
       'ambientColor': ambientColor,
       'isDownloaded': isDownloaded,
       'localFilePath': localFilePath,
+      'localCoverPath': localCoverPath,
       'isFavorite': isFavorite,
       'lyrics': lyrics,
       'source': source,

@@ -1,7 +1,6 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
-import '../theme/app_theme.dart';
+import '../services/local_artwork_service.dart';
 
 class AppNetworkImage extends StatelessWidget {
   final String imageUrl;
@@ -48,43 +47,54 @@ class AppNetworkImage extends StatelessWidget {
       );
     }
 
-    // Détermination de la taille de cache mémoire pour éviter le décodage plein format
-    final int? calculatedCacheWidth = width != null ? (width! * 2.0).round().clamp(64, 1024) : null;
-    final int? calculatedCacheHeight = height != null ? (height! * 2.0).round().clamp(64, 1024) : null;
+    // Détermination d'UNE seule dimension de cache mémoire pour préserver le ratio
+    // naturel de l'image : passer à la fois cacheWidth ET cacheHeight force
+    // ResizeImage à étirer/écraser les pochettes non carrées (16:9, 4:3, portrait)
+    // avant que BoxFit.cover puisse effectuer un zoom/recadrage centré.
+    final int? calculatedCacheHeight =
+        height != null ? (height! * 2.0).round().clamp(64, 1024) : null;
+    final int? calculatedCacheWidth = (calculatedCacheHeight == null && width != null)
+        ? (width! * 2.0).round().clamp(64, 1024)
+        : null;
 
-    // Gestion des chemins de fichiers locaux
-    if (cleanUrl.startsWith('/') || cleanUrl.startsWith('file://')) {
-      final path = cleanUrl.startsWith('file://') ? cleanUrl.replaceFirst('file://', '') : cleanUrl;
-      final file = File(path);
+    // 1. Priorité absolue au fichier local sur disque (chemin direct ou URL déjà mise en cache local)
+    final localFile = LocalArtworkService.instance.resolveLocalFileSync(cleanUrl);
+    if (localFile != null) {
+      final isLocalYoutubeLetterboxed = fit == BoxFit.cover &&
+          LocalArtworkService.isYoutubeLetterboxed(cleanUrl, localPath: localFile.path);
+      Widget localWidget = Image.file(
+        localFile,
+        width: width,
+        height: height,
+        fit: fit,
+        cacheWidth: calculatedCacheWidth,
+        cacheHeight: calculatedCacheHeight,
+        errorBuilder: (_, _, _) => _buildFallback(),
+      );
+      if (isLocalYoutubeLetterboxed) {
+        localWidget = Transform.scale(
+          scale: 1.334,
+          child: localWidget,
+        );
+      }
       return ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius),
-        child: file.existsSync()
-            ? Image.file(
-                file,
-                width: width,
-                height: height,
-                fit: fit,
-                cacheWidth: calculatedCacheWidth,
-                cacheHeight: calculatedCacheHeight,
-                errorBuilder: (_, _, _) => _buildFallback(),
-              )
-            : _buildFallback(),
+        child: localWidget,
       );
     }
 
-    // Normalisation des URLs Google User Content vers un ratio 1:1 HD carré
-    String effectiveUrl = cleanUrl;
-    if (cleanUrl.contains('maxresdefault.jpg')) {
-      effectiveUrl = cleanUrl.replaceFirst('maxresdefault.jpg', 'hqdefault.jpg');
-    } else if ((cleanUrl.contains('googleusercontent.com') || cleanUrl.contains('ggpht.com')) && cleanUrl.contains('=')) {
-      final base = cleanUrl.split('=')[0];
-      effectiveUrl = '$base=w544-h544-l90-rj';
+    // Si un chemin de fichier local est introuvable sur disque, afficher directement le fallback
+    if (cleanUrl.startsWith('/') || cleanUrl.startsWith('file://')) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: _buildFallback(),
+      );
     }
 
-    // Détection des vignettes YouTube 4:3 letterboxées (bandes noires en haut/bas)
+    // 2. Normalisation réseau des URLs Google User Content / YouTube vers un ratio 1:1 HD carré
+    final effectiveUrl = LocalArtworkService.normalizeArtworkUrl(cleanUrl);
     final isYoutubeLetterboxed = fit == BoxFit.cover &&
-        (effectiveUrl.contains('i.ytimg.com') || effectiveUrl.contains('img.youtube.com')) &&
-        (effectiveUrl.contains('hqdefault.jpg') || effectiveUrl.contains('mqdefault.jpg') || effectiveUrl.contains('default.jpg'));
+        LocalArtworkService.isYoutubeLetterboxed(effectiveUrl);
 
     Widget imageWidget = Image.network(
       effectiveUrl,

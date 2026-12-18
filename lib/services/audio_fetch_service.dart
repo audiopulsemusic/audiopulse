@@ -6,6 +6,7 @@ import '../models/track.dart';
 import '../models/album.dart';
 import '../models/artist.dart';
 import '../models/search_engine_response.dart';
+import 'fetch/innertube/yt_innertube.dart';
 import 'fetch/yt_utils.dart';
 import 'fetch/yt_music_innertube_service.dart';
 import 'fetch/yt_stream_resolver.dart';
@@ -37,7 +38,6 @@ class AudioFetchService {
           httpClient: browserClient,
         ),
         _streamResolver = YtStreamResolver(
-          client: client,
           browserClient: browserClient,
         ),
         _searchService = YtSearchService(client: client);
@@ -160,7 +160,7 @@ class AudioFetchService {
   Future<String?> resolveVideoId(Track track) =>
       _streamResolver.resolveVideoId(track);
 
-  Future<StreamInfo?> getAudioStreamInfo(String videoId) =>
+  Future<YtStreamInfo?> getAudioStreamInfo(String videoId) =>
       _streamResolver.getAudioStreamInfo(videoId);
 
   Future<String?> getAudioStreamUrl(String videoId) =>

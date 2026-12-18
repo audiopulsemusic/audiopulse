@@ -65,14 +65,26 @@ class LibraryController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  Future<void> setDownload(String id, String? path, bool downloaded) async {
-    await _database.updateTrackDownload(id, path, downloaded);
+  Future<void> setDownload(
+    String id,
+    String? path,
+    bool downloaded, {
+    String? localCoverPath,
+  }) async {
+    await _database.updateTrackDownload(
+      id,
+      path,
+      downloaded,
+      localCoverPath: localCoverPath,
+    );
     final track = trackById(id);
     if (track == null) return;
     await upsertTrack(track.copyWith(
       isDownloaded: downloaded,
       localFilePath: path,
       clearLocalFilePath: !downloaded && path == null,
+      localCoverPath: localCoverPath,
+      clearLocalCoverPath: !downloaded && localCoverPath == null,
     ));
   }
 

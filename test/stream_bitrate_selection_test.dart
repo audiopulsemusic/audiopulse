@@ -3,7 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:audiopulse_flutter/services/fetch/yt_stream_resolver.dart';
 import 'package:audiopulse_flutter/services/fetch/yt_utils.dart';
 import 'package:audiopulse_flutter/models/track.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
 void main() {
   HttpOverrides.global = null;
@@ -16,7 +15,7 @@ void main() {
       final streamInfo = await resolver.getAudioStreamInfo(videoId);
       expect(streamInfo, isNotNull);
 
-      final bitrateKbps = streamInfo!.bitrate.kiloBitsPerSecond.round();
+      final bitrateKbps = streamInfo!.trueAudioBitrateKbps;
       expect(bitrateKbps, greaterThanOrEqualTo(96));
 
       // Test with track and onBitrateResolved callback

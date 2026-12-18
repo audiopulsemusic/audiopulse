@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import '../models/track.dart';
+import 'local_artwork_service.dart';
 
 /// Clean, standard just_audio player service with granular telemetry logs
 class AudioPlayerService {
@@ -94,7 +95,10 @@ class AudioPlayerService {
       album: track.album.isNotEmpty ? track.album : 'Single',
       title: track.title,
       artist: track.artist,
-      artUri: track.coverUrl.isNotEmpty ? Uri.tryParse(track.coverUrl) : null,
+      artUri: LocalArtworkService.instance.resolveArtUri(
+        track.coverUrl,
+        localCoverPath: track.localCoverPath,
+      ),
       duration: track.duration > 0 ? Duration(seconds: track.duration) : null,
     );
 

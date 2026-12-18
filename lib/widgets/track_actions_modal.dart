@@ -10,6 +10,7 @@ import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
 import 'album_playlist_stage.dart';
 import 'app_network_image.dart';
+import 'audio_quality_badge.dart';
 
 /// Modal contextuel pour les morceaux de musique (appui long tactile / clic droit bureau)
 class TrackActionsModal {
@@ -75,7 +76,7 @@ class TrackActionsModal {
           child: Row(
             children: [
               AppNetworkImage(
-                imageUrl: track.coverUrl,
+                imageUrl: track.effectiveCoverUrl,
                 width: 38,
                 height: 38,
                 borderRadius: 8,
@@ -239,7 +240,7 @@ class TrackActionsModal {
                 Row(
                   children: [
                     AppNetworkImage(
-                      imageUrl: track.coverUrl,
+                      imageUrl: track.effectiveCoverUrl,
                       width: 52,
                       height: 52,
                       borderRadius: 12,
@@ -289,25 +290,9 @@ class TrackActionsModal {
                                   ),
                                 ),
                               ),
-                              // Badge Débit si mesuré
+                              // Badge Qualité Audio si mesuré (ECO / HQ / HI-FI)
                               if (track.bitrate > 0)
-                                Container(
-                                  margin: const EdgeInsets.only(right: 6),
-                                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0x268B5CF6),
-                                    borderRadius: BorderRadius.circular(3),
-                                    border: Border.all(color: const Color(0x4D8B5CF6), width: 0.5),
-                                  ),
-                                  child: Text(
-                                    '${track.bitrate} kbps',
-                                    style: const TextStyle(
-                                      fontSize: 8.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Color(0xFFA78BFA),
-                                    ),
-                                  ),
-                                ),
+                                AudioQualityBadge(bitrate: track.bitrate),
                               Expanded(
                                 child: Text(
                                   track.artist,
@@ -543,6 +528,9 @@ class TrackActionsModal {
     final secs = track.duration % 60;
     final durationStr = '$mins:${secs.toString().padLeft(2, '0')}';
     final isApple = !kIsWeb && (Platform.isMacOS || Platform.isIOS);
+    final tier = track.qualityTier;
+    final tierColors = AudioQualityBadge.colorsForTier(tier);
+    final formatAndContainer = _describeAudioFormatAndContainer(track, isApple: isApple);
 
     showDialog<void>(
       context: context,
@@ -579,18 +567,14 @@ class TrackActionsModal {
               if (track.album.isNotEmpty) _buildInfoRow('Album', track.album),
               _buildInfoRow('Durée', durationStr),
               _buildInfoRow(
-                'Débit réel',
-                track.bitrate > 0 ? '${track.bitrate} kbps (Mesuré)' : 'Non mesuré (en attente de lecture)',
-                valueColor: track.bitrate > 0 ? const Color(0xFFA78BFA) : AppTheme.textMuted,
+                'Qualité audio',
+                track.bitrate > 0
+                    ? '${tier.badgeLabel} • ${track.bitrate} kbps (Mesuré)'
+                    : 'Non mesurée (en attente de lecture)',
+                valueColor: track.bitrate > 0 ? tierColors.text : AppTheme.textMuted,
               ),
-              _buildInfoRow(
-                'Format audio',
-                isApple ? 'AAC Audio (Compatible AVPlayer Apple)' : 'Opus Audio (Compatible Android)',
-              ),
-              _buildInfoRow(
-                'Conteneur',
-                isApple ? '.m4a (MPEG-4 Audio)' : '.opus (WebM Audio)',
-              ),
+              _buildInfoRow('Format audio', formatAndContainer.format),
+              _buildInfoRow('Conteneur', formatAndContainer.container),
               _buildInfoRow(
                 'Source',
                 track.source == 'music' ? 'YouTube Music (Officiel)' : 'YouTube Vidéo Audio',
@@ -607,6 +591,31 @@ class TrackActionsModal {
         );
       },
     );
+  }
+
+  static ({String format, String container}) _describeAudioFormatAndContainer(
+    Track track, {
+    required bool isApple,
+  }) {
+    final localPath = track.localFilePath?.trim().toLowerCase() ?? '';
+    if (track.isDownloaded && localPath.isNotEmpty) {
+      if (localPath.endsWith('.webm') || localPath.endsWith('.opus')) {
+        return (format: 'Opus Audio (Pur)', container: '.webm / .opus (WebM Audio)');
+      }
+      if (localPath.endsWith('.ogg')) {
+        return (format: 'Ogg / Opus Audio', container: '.ogg (Ogg Audio)');
+      }
+      if (localPath.endsWith('.mp3')) {
+        return (format: 'MP3 Audio', container: '.mp3 (MPEG Audio)');
+      }
+      if (localPath.endsWith('.m4a') || localPath.endsWith('.aac') || localPath.endsWith('.mp4')) {
+        return (format: 'AAC-LC Audio', container: '.m4a (MPEG-4 Audio)');
+      }
+    }
+    if (!isApple && track.qualityTier == AudioQualityTier.hifi) {
+      return (format: 'Opus / AAC Audio', container: 'Flux adaptatif (.webm / .m4a)');
+    }
+    return (format: 'AAC Audio', container: 'Flux progressif (.mp4 / .m4a)');
   }
 
   static Widget _buildInfoRow(String label, String value, {Color? valueColor}) {

@@ -5,6 +5,7 @@ import '../models/track.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
+import 'audio_quality_badge.dart';
 import 'track_actions_modal.dart';
 
 /// Reusable unified track item component used across all views of AudioPulse
@@ -35,13 +36,21 @@ class TrackTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final currentTrack = context.select<AudioProvider, Track?>((a) => a.currentTrack?.id == track.id ? a.currentTrack : null);
-    final localTrack = context.select<AudioProvider, Track?>((a) => a.allTracks.where((t) => t.id == track.id).firstOrNull);
-    final effectiveTrack = (currentTrack != null && currentTrack.bitrate > 0)
-        ? currentTrack
-        : (localTrack != null && localTrack.bitrate > 0)
-            ? localTrack
-            : (currentTrack ?? localTrack ?? track);
+    final currentTrack = context.select<AudioProvider, Track?>(
+      (a) => a.currentTrack?.id == track.id ? a.currentTrack : null,
+    );
+    final localTrack = context.select<AudioProvider, Track?>(
+      (a) => a.allTracks.where((t) => t.id == track.id).firstOrNull,
+    );
+    final baseTrack = currentTrack ?? localTrack ?? track;
+    final measuredBitrate = baseTrack.bitrate > 0
+        ? baseTrack.bitrate
+        : ((currentTrack?.bitrate ?? 0) > 0
+            ? currentTrack!.bitrate
+            : ((localTrack?.bitrate ?? 0) > 0 ? localTrack!.bitrate : track.bitrate));
+    final effectiveTrack = baseTrack.bitrate == measuredBitrate
+        ? baseTrack
+        : baseTrack.copyWith(bitrate: measuredBitrate);
 
     final isCurrent = context.select<AudioProvider, bool>((a) => a.currentTrack?.id == effectiveTrack.id);
     final isDownloaded = context.select<AudioProvider, bool>((a) {
@@ -89,7 +98,7 @@ class TrackTile extends StatelessWidget {
           children: [
             // Cover Artwork (Clean)
             AppNetworkImage(
-              imageUrl: effectiveTrack.coverUrl,
+              imageUrl: effectiveTrack.effectiveCoverUrl,
               width: 44,
               height: 44,
               borderRadius: 10,
@@ -162,30 +171,9 @@ class TrackTile extends StatelessWidget {
                           ),
                         ),
                       ],
-                      // Badge Bitrate Réel (Pastille Bitrate uniquement si mesuré, ex: 134 kbps, 160 kbps)
-                      if (effectiveTrack.bitrate > 0) ...[
-                        Container(
-                          margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0x268B5CF6),
-                            borderRadius: BorderRadius.circular(3),
-                            border: Border.all(
-                              color: const Color(0x4D8B5CF6),
-                              width: 0.5,
-                            ),
-                          ),
-                          child: Text(
-                            '${effectiveTrack.bitrate} kbps',
-                            style: const TextStyle(
-                              fontSize: 8.5,
-                              fontWeight: FontWeight.w700,
-                              color: Color(0xFFA78BFA),
-                              height: 1.0,
-                            ),
-                          ),
-                        ),
-                      ],
+                      // Badge Qualité Audio Réelle (ECO / HQ / HI-FI uniquement si mesuré)
+                      if (effectiveTrack.bitrate > 0)
+                        AudioQualityBadge(bitrate: effectiveTrack.bitrate),
                       Expanded(
                         child: Text(
                           effectiveTrack.artist,
@@ -197,23 +185,6 @@ class TrackTile extends StatelessWidget {
                           ),
                         ),
                       ),
-                      if (showQualityBadge)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0x1F10B981),
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(color: const Color(0x4D10B981)),
-                          ),
-                          child: const Text(
-                            '320k eq',
-                            style: TextStyle(
-                              fontSize: 9,
-                              color: AppTheme.accentEmerald,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
                     ],
                   ),
                 ],

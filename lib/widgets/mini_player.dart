@@ -110,7 +110,7 @@ class MiniPlayer extends StatelessWidget {
                             ],
                           ),
                           child: AppNetworkImage(
-                            imageUrl: track.coverUrl,
+                            imageUrl: track.effectiveCoverUrl,
                             width: 44,
                             height: 44,
                             borderRadius: 10,

@@ -2,26 +2,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
+import 'package:audiopulse_flutter/services/fetch/innertube/yt_innertube.dart';
 import 'package:audiopulse_flutter/services/fetch/yt_stream_resolver.dart';
-
-class FakeAudioStreamInfo implements AudioOnlyStreamInfo {
-  @override
-  final Uri url;
-  @override
-  final FileSize size;
-  @override
-  final StreamContainer container;
-
-  FakeAudioStreamInfo({
-    required this.url,
-    required this.size,
-    required this.container,
-  });
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => null;
-}
 
 void main() {
   group('YouTube range requests', () {
@@ -56,10 +38,13 @@ void main() {
         );
       });
 
-      final streamInfo = FakeAudioStreamInfo(
+      final streamInfo = YtStreamInfo(
+        tag: 140,
         url: Uri.parse('https://rr1---sn.googlevideo.com/videoplayback'),
-        size: const FileSize(100),
-        container: StreamContainer.mp4,
+        totalBytes: 100,
+        bitrateBps: 128000,
+        container: YtStreamContainer.mp4,
+        isAudioOnly: true,
       );
 
       final source = YouTubeAudioSource(
@@ -73,15 +58,60 @@ void main() {
       expect(bytes.length, 100);
     });
 
+    test('YouTubeAudioSource preserves full requested contentLength for AVPlayer while chunking CDN requests at 256 KiB', () async {
+      final requestedRanges = <String>[];
+      final mockClient = MockClient((request) async {
+        final rangeHeader = request.headers['Range'] ?? '';
+        requestedRanges.add(rangeHeader);
+        final match = RegExp(r'^bytes=(\d+)-(\d+)$').firstMatch(rangeHeader)!;
+        final start = int.parse(match.group(1)!);
+        final endInclusive = int.parse(match.group(2)!);
+        final len = endInclusive - start + 1;
+        return http.Response.bytes(
+          List.filled(len, 7),
+          206,
+          headers: {'content-range': 'bytes $start-$endInclusive/600000'},
+        );
+      });
+
+      final streamInfo = YtStreamInfo(
+        tag: 140,
+        url: Uri.parse('https://rr1---sn.googlevideo.com/videoplayback'),
+        totalBytes: 600000,
+        bitrateBps: 128000,
+        container: YtStreamContainer.mp4,
+        isAudioOnly: true,
+      );
+
+      final source = YouTubeAudioSource(
+        streamInfo: streamInfo,
+        httpClient: mockClient,
+      );
+
+      final response = await source.request(0, 600000);
+      // AVPlayer exige que contentLength corresponde exactement à la plage demandée
+      expect(response.contentLength, 600000);
+      final bytes = await response.stream.fold<List<int>>([], (prev, elem) => prev..addAll(elem));
+      expect(bytes.length, 600000);
+      expect(requestedRanges, [
+        'bytes=0-262143',
+        'bytes=262144-524287',
+        'bytes=524288-599999',
+      ]);
+    });
+
     test('YouTubeAudioSource throws HttpException on non-200/206 status', () async {
       final mockClient = MockClient((request) async {
         return http.Response('Forbidden', 403);
       });
 
-      final streamInfo = FakeAudioStreamInfo(
+      final streamInfo = YtStreamInfo(
+        tag: 140,
         url: Uri.parse('https://rr1---sn.googlevideo.com/videoplayback'),
-        size: const FileSize(100),
-        container: StreamContainer.mp4,
+        totalBytes: 100,
+        bitrateBps: 128000,
+        container: YtStreamContainer.mp4,
+        isAudioOnly: true,
       );
 
       final source = YouTubeAudioSource(

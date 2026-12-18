@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -10,6 +11,7 @@ import '../widgets/app_network_image.dart';
 import '../widgets/track_tile.dart';
 import '../services/database_service.dart';
 import '../services/audio_fetch_service.dart';
+import '../services/local_artwork_service.dart';
 
 class _LibraryAlbumItem {
   final String id;
@@ -272,13 +274,28 @@ class _HomeViewState extends State<HomeView> {
           title: groupTitle,
           artist: track.artist,
           artistId: track.artistId,
-          coverUrl: track.coverUrl,
+          coverUrl: track.effectiveCoverUrl,
           ambientColor: track.ambientColor,
           genre: isSingle ? 'Single' : 'Album',
           tracks: [track],
         );
       } else {
-        albumGroups[groupKey]!.tracks.add(track);
+        final existingGroup = albumGroups[groupKey]!;
+        existingGroup.tracks.add(track);
+        if (!existingGroup.coverUrl.startsWith('/') &&
+            track.localCoverPath != null &&
+            track.localCoverPath!.isNotEmpty) {
+          albumGroups[groupKey] = _LibraryAlbumItem(
+            id: existingGroup.id,
+            title: existingGroup.title,
+            artist: existingGroup.artist,
+            artistId: existingGroup.artistId,
+            coverUrl: track.localCoverPath!,
+            ambientColor: existingGroup.ambientColor,
+            genre: existingGroup.genre,
+            tracks: existingGroup.tracks,
+          );
+        }
       }
     }
     final sortedAlbums = albumGroups.values.toList()
@@ -1067,6 +1084,14 @@ class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
       currentArtist,
     );
     if (existing != null && existing.avatarUrl.isNotEmpty) {
+      // S'assure que l'avatar et la bannière déjà indexés sont bien persistés sur disque
+      if (LocalArtworkService.instance.resolveLocalFileSync(existing.avatarUrl) == null) {
+        unawaited(LocalArtworkService.instance.downloadArtwork(existing.avatarUrl));
+      }
+      if (existing.bannerUrl.isNotEmpty &&
+          LocalArtworkService.instance.resolveLocalFileSync(existing.bannerUrl) == null) {
+        unawaited(LocalArtworkService.instance.downloadArtwork(existing.bannerUrl));
+      }
       if (mounted && widget.artistName.trim() == currentArtist) {
         setState(() => _avatarUrl = existing.avatarUrl);
       }
@@ -1074,7 +1099,8 @@ class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
     }
 
     // 2. Fallback: si l'artiste d'un morceau téléchargé n'a pas encore d'avatar en base,
-    // on le récupère une seule fois en arrière-plan et on le persiste dans SQLite.
+    // on le récupère une seule fois en arrière-plan, on met en cache local l'image
+    // et la bannière, puis on persiste dans SQLite.
     final lookupKey = currentArtist.toLowerCase();
     if (!_inFlightArtistLookups.add(lookupKey)) return;
     try {
@@ -1082,9 +1108,14 @@ class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
         currentArtist,
       );
       if (details != null && details.logoUrl.isNotEmpty) {
+        unawaited(LocalArtworkService.instance.downloadArtwork(details.logoUrl));
+        if (details.bannerUrl.isNotEmpty) {
+          unawaited(LocalArtworkService.instance.downloadArtwork(details.bannerUrl));
+        }
         await DatabaseService.instance.saveArtistIndex(
           currentArtist,
           avatarUrl: details.logoUrl,
+          bannerUrl: details.bannerUrl,
         );
         if (mounted && widget.artistName.trim() == currentArtist) {
           setState(() => _avatarUrl = details.logoUrl);

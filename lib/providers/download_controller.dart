@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/track.dart';
 import '../services/audio_fetch_service.dart';
+import '../services/local_artwork_service.dart';
 import 'library_controller.dart';
 
 /// Single owner for download mutations and progress publication.
@@ -15,10 +16,12 @@ class DownloadController extends ChangeNotifier {
       void Function(double)? onProgress,
       void Function(int)? onBitrateResolved,
     )? fetchStream,
+    Future<String?> Function(Track track)? fetchArtwork,
     int? maxRetries = 5,
     Duration? retryDelay = const Duration(milliseconds: 1500),
   })  : _library = library,
         _fetchStream = fetchStream ?? _defaultFetchStream,
+        _fetchArtwork = fetchArtwork ?? _defaultFetchArtwork,
         _maxRetries = maxRetries,
         _retryDelay = retryDelay;
 
@@ -28,6 +31,7 @@ class DownloadController extends ChangeNotifier {
     void Function(double)? onProgress,
     void Function(int)? onBitrateResolved,
   ) _fetchStream;
+  final Future<String?> Function(Track track) _fetchArtwork;
 
   // Nullable fields make hot-reloaded instances from a previous class layout
   // safe: an old isolate may temporarily hold null for newly-added fields.
@@ -50,6 +54,10 @@ class DownloadController extends ChangeNotifier {
       onProgress: onProgress,
       onBitrateResolved: onBitrateResolved,
     );
+  }
+
+  static Future<String?> _defaultFetchArtwork(Track track) {
+    return LocalArtworkService.instance.downloadTrackArtwork(track);
   }
 
   Future<Track?> download(Track track) {
@@ -80,9 +88,21 @@ class DownloadController extends ChangeNotifier {
             },
           );
           if (path != null) {
+            String? localCoverPath = track.localCoverPath;
+            if ((localCoverPath == null || localCoverPath.isEmpty) &&
+                track.coverUrl.isNotEmpty) {
+              try {
+                localCoverPath = await _fetchArtwork(track);
+              } catch (error) {
+                if (kDebugMode) {
+                  debugPrint('[DownloadController] artwork download failed: $error');
+                }
+              }
+            }
             final updated = track.copyWith(
               isDownloaded: true,
               localFilePath: path,
+              localCoverPath: localCoverPath,
               bitrate: (resolvedBitrate != null && resolvedBitrate! > 0)
                   ? resolvedBitrate
                   : (track.bitrate > 0 ? track.bitrate : null),

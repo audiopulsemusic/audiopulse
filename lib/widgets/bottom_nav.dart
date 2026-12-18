@@ -111,7 +111,7 @@ class BottomNavBar extends StatelessWidget {
                     children: [
                       // Mini Artwork
                       AppNetworkImage(
-                        imageUrl: track.coverUrl,
+                        imageUrl: track.effectiveCoverUrl,
                         width: 40,
                         height: 40,
                         borderRadius: 10,

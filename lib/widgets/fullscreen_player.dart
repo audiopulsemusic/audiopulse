@@ -4,6 +4,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
 import '../models/track.dart';
+import '../services/local_artwork_service.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
 import 'album_playlist_stage.dart';
@@ -46,8 +47,18 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
       return;
     }
 
+    final localFile = LocalArtworkService.instance.resolveLocalFileSync(coverUrl);
+    if (localFile == null &&
+        (coverUrl.startsWith('/') || coverUrl.startsWith('file://'))) {
+      setState(() => _extractedColor = fallback);
+      return;
+    }
+    final ImageProvider<Object> baseProvider = localFile != null
+        ? FileImage(localFile)
+        : NetworkImage(LocalArtworkService.normalizeArtworkUrl(coverUrl));
+
     ColorScheme.fromImageProvider(
-      provider: ResizeImage(NetworkImage(coverUrl), width: 60, height: 60),
+      provider: ResizeImage(baseProvider, width: 60, height: 60),
       brightness: Brightness.dark,
     ).timeout(const Duration(seconds: 2)).then((scheme) {
       final color = scheme.primary;
@@ -68,8 +79,9 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
     final track = audio.currentTrack;
     if (!audio.isFullPlayerOpen || track == null) return const SizedBox.shrink();
 
+    final effectiveCover = track.effectiveCoverUrl;
     final fallbackColor = AppTheme.parseHexColor(track.ambientColor);
-    _extractColor(track.coverUrl, fallbackColor);
+    _extractColor(effectiveCover, fallbackColor);
     final dynamicAccentColor = _extractedColor ?? fallbackColor;
 
     final screenWidth = MediaQuery.of(context).size.width;
@@ -96,7 +108,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
             child: Opacity(
               opacity: 0.22,
               child: AppNetworkImage(
-                imageUrl: track.coverUrl,
+                imageUrl: effectiveCover,
                 fit: BoxFit.cover,
               ),
             ),
@@ -183,7 +195,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
               AlbumPlaylistStage(
                 title: track.album.isNotEmpty ? track.album : track.title,
                 artist: track.artist,
-                coverUrl: track.coverUrl,
+                coverUrl: effectiveCover,
                 genre: track.genre,
                 ambientColor: dynamicAccentColor,
                 closeLabel: 'Glisser vers le bas pour revenir au lecteur',
@@ -694,7 +706,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                             fit: StackFit.expand,
                             children: [
                               AppNetworkImage(
-                                imageUrl: track.coverUrl,
+                                imageUrl: track.effectiveCoverUrl,
                                 width: artworkInnerSize,
                                 height: artworkInnerSize,
                               ),

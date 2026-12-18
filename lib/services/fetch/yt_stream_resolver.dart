@@ -4,7 +4,6 @@
 
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
@@ -12,18 +11,18 @@ import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../models/track.dart';
 import '../database_service.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import '../network/url_security_policy.dart';
+import 'innertube/yt_innertube.dart';
 import 'yt_utils.dart';
 
-/// Source audio personnalisée servant les flux YouTube via le client HTTP Dart de YoutubeExplode
+/// Source audio personnalisée servant les flux YouTube via le moteur InnerTube autonome
 /// Évite tout problème d'incompatibilité de headers, cookies ou format AVPlayer natif
 class YouTubeAudioSource extends StreamAudioSource {
-  final StreamInfo streamInfo;
+  final YtStreamInfo streamInfo;
   final http.Client httpClient;
   static const int maxRangeChunkBytes = 256 * 1024;
 
@@ -46,45 +45,61 @@ class YouTubeAudioSource extends StreamAudioSource {
   }
 
   Stream<List<int>> _createChunkedStream(int start, int endExclusive) async* {
-    final request = http.Request('GET', streamInfo.url)
-      ..followRedirects = true
-      ..headers['Range'] = 'bytes=$start-${endExclusive - 1}'
-      ..headers['User-Agent'] = BrowserHttpClient.userAgentFor(streamInfo.url)
-      ..headers['Accept'] = '*/*';
+    final totalSize = streamInfo.totalBytes;
+    var cursor = start;
 
-    final http.StreamedResponse response;
-    try {
-      response = await httpClient.send(request).timeout(const Duration(seconds: 20));
-    } catch (e) {
-      if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ Exception réseau: $e');
-      throw HttpException('Impossible de récupérer le flux audio YouTube: $e', uri: streamInfo.url);
-    }
+    while (cursor < endExclusive) {
+      final subRange = calculateRange(cursor, endExclusive, totalSize);
+      final request = http.Request('GET', streamInfo.url)
+        ..followRedirects = true
+        ..headers['Range'] = 'bytes=${subRange.start}-${subRange.endExclusive - 1}'
+        ..headers['User-Agent'] = BrowserHttpClient.userAgentFor(streamInfo.url)
+        ..headers['Accept'] = '*/*';
 
-    if (kDebugMode) {
-      debugPrint('━━━━━━━━━━━━━━━━ [YOUTUBE HTTP RESPONSE] ━━━━━━━━━━━━━━━━');
-      debugPrint('Request Range: bytes=$start-${endExclusive - 1}');
-      debugPrint('Status: ${response.statusCode}');
-      response.headers.forEach((key, value) {
-        debugPrint('  $key: $value');
-      });
-      debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    }
-
-    if (response.statusCode != 206 && response.statusCode != 200) {
-      await response.stream.drain<void>().catchError((_) {});
-      throw HttpException(
-        'Erreur HTTP ${response.statusCode} lors de la lecture du flux YouTube',
-        uri: streamInfo.url,
-      );
-    }
-
-    try {
-      await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
-        yield chunk;
+      final http.StreamedResponse response;
+      try {
+        response = await httpClient.send(request).timeout(const Duration(seconds: 20));
+      } catch (e) {
+        if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ Exception réseau: $e');
+        throw HttpException('Impossible de récupérer le flux audio YouTube: $e', uri: streamInfo.url);
       }
-    } catch (e) {
-      if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ Interruption du flux par YouTube: $e');
-      throw HttpException('Interruption du flux audio YouTube: $e', uri: streamInfo.url);
+
+      if (kDebugMode && cursor == start) {
+        debugPrint('━━━━━━━━━━━━━━━━ [YOUTUBE HTTP RESPONSE] ━━━━━━━━━━━━━━━━');
+        debugPrint('Request Range: bytes=${subRange.start}-${subRange.endExclusive - 1}');
+        debugPrint('Status: ${response.statusCode}');
+        response.headers.forEach((key, value) {
+          debugPrint('  $key: $value');
+        });
+        debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+      }
+
+      if (response.statusCode != 206 && response.statusCode != 200) {
+        await response.stream.drain<void>().catchError((_) {});
+        throw HttpException(
+          'Erreur HTTP ${response.statusCode} lors de la lecture du flux YouTube',
+          uri: streamInfo.url,
+        );
+      }
+
+      var receivedInSubRange = 0;
+      try {
+        await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
+          receivedInSubRange += chunk.length;
+          yield chunk;
+        }
+      } catch (e) {
+        if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ Interruption du flux par YouTube: $e');
+        throw HttpException('Interruption du flux audio YouTube: $e', uri: streamInfo.url);
+      }
+
+      if (receivedInSubRange <= 0) {
+        throw HttpException(
+          'Flux audio YouTube interrompu prématurément à l\'octet $cursor',
+          uri: streamInfo.url,
+        );
+      }
+      cursor += receivedInSubRange;
     }
   }
 
@@ -96,10 +111,10 @@ class YouTubeAudioSource extends StreamAudioSource {
 
   @override
   Future<StreamAudioResponse> request([int? start, int? end]) async {
-    final totalSize = streamInfo.size.totalBytes;
+    final totalSize = streamInfo.totalBytes;
     final rangeStart = start ?? 0;
     final requestedEndExclusive = end ?? totalSize;
-    
+
     if (kDebugMode) {
       debugPrint('[YouTubeAudioSource] 🎧 AVPlayer demande les octets: $rangeStart - $requestedEndExclusive (Total: $totalSize)');
     }
@@ -111,6 +126,10 @@ class YouTubeAudioSource extends StreamAudioSource {
       if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ AVPlayer a demandé une plage invalide !');
       throw RangeError('Audio range [$rangeStart, $requestedEndExclusive) hors limites ($totalSize).');
     }
+
+    // Important pour AVPlayer (macOS/iOS) et ExoPlayer : contentLength DOIT
+    // correspondre exactement à la plage demandée par le lecteur natif, tandis
+    // que _createChunkedStream découpe en sous-requêtes HTTP de 256 Kio côté CDN.
     final rangeLength = requestedEndExclusive - rangeStart;
 
     return StreamAudioResponse(
@@ -119,14 +138,14 @@ class YouTubeAudioSource extends StreamAudioSource {
       contentLength: rangeLength,
       offset: rangeStart,
       stream: _createChunkedStream(rangeStart, requestedEndExclusive),
-      contentType: streamInfo.container == StreamContainer.mp4 ? 'audio/mp4' : 'audio/webm',
+      contentType: streamInfo.container == YtStreamContainer.mp4 ? 'audio/mp4' : 'audio/webm',
     );
   }
 }
 
 /// Specialized service for audio stream URL resolution and downloading
 class YtStreamResolver {
-  final YoutubeExplode _client;
+  final YtInnertubeClient _ytClient;
   final BrowserHttpClient _browserClient;
 
   // Stream URL cache (with expiration to avoid serving expired signed URLs)
@@ -144,36 +163,19 @@ class YtStreamResolver {
   int _activeDownloads = 0;
   final Queue<Completer<void>> _downloadWaiters = Queue();
 
-  // YouTube anti-abuse cooldown: after a timeout or rate-limit, skip native
-  // manifest requests for a while and go straight to the Piped fallback. This
-  // prevents a single clicking session from hammering YouTube's watch endpoint
-  // and worsening the rate-limit (remains fully usable without authentication).
-  DateTime _youtubeBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
-
-  bool get _youtubeBlocked => DateTime.now().isBefore(_youtubeBlockedUntil);
-
-  bool get _isAndroid => !kIsWeb && Platform.isAndroid;
   bool get _isApple => !kIsWeb && (Platform.isMacOS || Platform.isIOS);
-
-  void markYoutubeBlocked(Duration cooldown) {
-    _markYoutubeBlocked(cooldown);
-  }
-
-  void _markYoutubeBlocked(Duration cooldown) {
-    _youtubeBlockedUntil = DateTime.now().add(cooldown);
-  }
 
   /// Selects a stream that the current platform can actually decode and seek smoothly.
   ///
   /// Progressive MP4 (Tag 18 with ratebypass=yes) has full AAC audio and 100% reliable
   /// seeking/streaming across AVPlayer (macOS, iOS) and Android without CDN throttling.
-  StreamInfo? _selectPlatformAudioStream(StreamManifest manifest, {bool safeMode = false}) {
+  YtStreamInfo? _selectPlatformAudioStream(YtStreamManifest manifest, {bool safeMode = false}) {
     // 🛡️ Mode anti-blocage : Tag 18 garanti sans 403 (ratebypass=yes)
     // Sur Apple (macOS/iOS) et en streaming, les requêtes Range complètes d'AVPlayer
     // échouent avec une 403 sur les flux audio purs non-ratebypass (Tag 140).
     // Tag 18 offre un flux AAC de même qualité (128 kbps) avec ratebypass=yes garanti.
     final ratebypassStreams = manifest.muxed.where(
-      (stream) => (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) && stream.container == StreamContainer.mp4,
+      (stream) => (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) && stream.container == YtStreamContainer.mp4,
     );
     if (ratebypassStreams.isNotEmpty) {
       return ratebypassStreams.first;
@@ -186,7 +188,7 @@ class YtStreamResolver {
     if (_isApple) {
       // 1. Priorité : Audio pur MP4 / AAC
       final mp4AudioOnly = manifest.audioOnly.where(
-        (stream) => stream.container == StreamContainer.mp4,
+        (stream) => stream.container == YtStreamContainer.mp4,
       );
       if (mp4AudioOnly.isNotEmpty) {
         return mp4AudioOnly.withHighestBitrate();
@@ -219,54 +221,74 @@ class YtStreamResolver {
     return null;
   }
 
-  /// Sélectionne le flux audio avec la qualité studio maximale selon la plateforme.
-  /// Priorise Tag 18 (AAC 128 kbps avec ratebypass) pour garantir l'absence d'erreur 403 / throttling.
-  StreamInfo? _selectStudioAudioStream(StreamManifest manifest) {
-    // 1. Flux MP4 garanti sans 403 (Tag 18 ou ratebypass=yes)
-    final ratebypass = manifest.muxed.where(
-      (stream) => (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) && stream.container == StreamContainer.mp4,
-    );
-    if (ratebypass.isNotEmpty) {
-      return ratebypass.first;
-    }
+  /// Extracts the true audio-only bitrate (in kbps) of a YouTube [YtStreamInfo].
+  ///
+  /// For muxed containers (video + audio like `itag 18`),
+  /// `streamInfo.bitrateKbps` reports the combined H.264 video + AAC audio bitrate
+  /// (often 350–700 kbps). This helper strips the video component and returns
+  /// the genuine audio track bitrate.
+  static int extractTrueAudioBitrateKbps(YtStreamInfo streamInfo) =>
+      streamInfo.trueAudioBitrateKbps;
 
-    if (_isApple) {
-      // 2. Audio pur MP4/M4A (Itag 140 - AAC-LC ~130-140 kbps)
+  /// Selects the highest-quality pure audio stream for offline Studio downloads,
+  /// avoiding unnecessary 360p video tracks on disk. Falls back to muxed MP4
+  /// only when no compatible pure audio stream is present in the manifest.
+  @visibleForTesting
+  static YtStreamInfo? selectStudioAudioStreamForPlatform(
+    YtStreamManifest manifest, {
+    required bool isApple,
+  }) {
+    if (isApple) {
+      // 1. Pure MP4/M4A audio (Itag 140 ~130 kbps / Itag 141 ~256 kbps AAC-LC)
       final mp4AudioOnly = manifest.audioOnly.where(
-        (stream) => stream.container == StreamContainer.mp4,
+        (stream) => stream.container == YtStreamContainer.mp4,
       );
       if (mp4AudioOnly.isNotEmpty) {
         return mp4AudioOnly.withHighestBitrate();
       }
-      // 3. Fallback MP4 muxé si audio-only absent
-      final muxedMp4 = manifest.muxed.where(
-        (stream) => stream.container == StreamContainer.mp4,
-      );
-      if (muxedMp4.isNotEmpty) {
-        return muxedMp4.withHighestBitrate();
-      }
-      return null;
+      // 2. Fallback muxed MP4 only if pure M4A is unavailable
+      return _selectMuxedFallbackStream(manifest);
     }
 
-    // Android, Web, Desktop non-Apple : Audio pur avec le plus haut bitrate (Itag 251 Opus ~160 kbps)
+    // Android, Linux, Windows, Web: Pure audio with highest bitrate (Itag 251 Opus ~160 kbps)
     final audioStreams = manifest.audioOnly;
     if (audioStreams.isNotEmpty) {
       return audioStreams.withHighestBitrate();
     }
 
+    return _selectMuxedFallbackStream(manifest);
+  }
+
+  static YtStreamInfo? _selectMuxedFallbackStream(YtStreamManifest manifest) {
+    final ratebypass = manifest.muxed.where(
+      (stream) =>
+          (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) &&
+          stream.container == YtStreamContainer.mp4,
+    );
+    if (ratebypass.isNotEmpty) {
+      return ratebypass.first;
+    }
+    final muxedMp4 = manifest.muxed.where(
+      (stream) => stream.container == YtStreamContainer.mp4,
+    );
+    if (muxedMp4.isNotEmpty) {
+      return muxedMp4.withHighestBitrate();
+    }
     if (manifest.muxed.isNotEmpty) {
       return manifest.muxed.withHighestBitrate();
     }
-
     return null;
   }
 
+  YtStreamInfo? _selectStudioAudioStream(YtStreamManifest manifest) =>
+      selectStudioAudioStreamForPlatform(manifest, isApple: _isApple);
+
   YtStreamResolver({
-    YoutubeExplode? client,
+    YtInnertubeClient? ytClient,
     BrowserHttpClient? browserClient,
     http.Client? mediaHttpClient,
-  })  : _client = client ?? YoutubeExplode(),
-        _browserClient = browserClient ?? (mediaHttpClient is BrowserHttpClient ? mediaHttpClient : BrowserHttpClient());
+  })  : _browserClient = browserClient ?? (mediaHttpClient is BrowserHttpClient ? mediaHttpClient : BrowserHttpClient()),
+        _ytClient = ytClient ?? YtInnertubeClient();
 
   Future<void> _acquireDownloadSlot() async {
     if (_activeDownloads < _maxConcurrentDownloads) {
@@ -316,14 +338,13 @@ class YtStreamResolver {
 
     final query = '${track.artist} ${track.title}'.trim();
     try {
-      final results = await _client.search
-          .search(query, filter: TypeFilters.video)
-          .timeout(const Duration(seconds: 15))
-          .then((v) => v.toList());
+      final results = await _ytClient
+          .searchVideos(query, limit: 15)
+          .timeout(const Duration(seconds: 15));
       if (results.isNotEmpty) {
         final targetTitle = track.title.toLowerCase().trim();
 
-        bool isPureAudio(Video v) {
+        bool isPureAudio(YtVideoItem v) {
           final titleLower = v.title.toLowerCase();
           final isVideoClip = titleLower.contains('official music video') ||
               titleLower.contains('official video') ||
@@ -338,26 +359,26 @@ class YtStreamResolver {
         // 1. Strict priority: Title match + Duration +-3s + Explicit match + Pure Audio / Topic (No Clip)
         for (final v in results) {
           final vTitle = v.title.toLowerCase();
-          final vDur = v.duration?.inSeconds ?? 0;
+          final vDur = v.durationSeconds;
           final isTitleMatch = vTitle.contains(targetTitle);
           final isDurationMatch = track.duration > 0 && vDur > 0 && (vDur - track.duration).abs() <= 3;
           final isExplicitMatch = YtUtils.matchesExplicitRequirement(v.title, track.isExplicit);
 
           if (isTitleMatch && isDurationMatch && isExplicitMatch && isPureAudio(v)) {
-            return v.id.value;
+            return v.id;
           }
         }
 
         // 2. Secondary: Title match + Duration +-3s + Explicit match
         for (final v in results) {
           final vTitle = v.title.toLowerCase();
-          final vDur = v.duration?.inSeconds ?? 0;
+          final vDur = v.durationSeconds;
           final isTitleMatch = vTitle.contains(targetTitle);
           final isDurationMatch = track.duration > 0 && vDur > 0 && (vDur - track.duration).abs() <= 3;
           final isExplicitMatch = YtUtils.matchesExplicitRequirement(v.title, track.isExplicit);
 
           if (isTitleMatch && isDurationMatch && isExplicitMatch) {
-            return v.id.value;
+            return v.id;
           }
         }
 
@@ -365,7 +386,7 @@ class YtStreamResolver {
         for (final v in results) {
           final vTitle = v.title.toLowerCase();
           if (vTitle.contains(targetTitle) && YtUtils.matchesExplicitRequirement(v.title, track.isExplicit) && isPureAudio(v)) {
-            return v.id.value;
+            return v.id;
           }
         }
 
@@ -373,11 +394,11 @@ class YtStreamResolver {
         for (final v in results) {
           final vTitle = v.title.toLowerCase();
           if (vTitle.contains(targetTitle)) {
-            return v.id.value;
+            return v.id;
           }
         }
 
-        return results.first.id.value;
+        return results.first.id;
       }
     } on TimeoutException {
       throw const NetworkTimeoutException();
@@ -394,50 +415,27 @@ class YtStreamResolver {
   }
 
   /// Récupère le meilleur flux audio YouTube compatible AVPlayer Apple & Android (M4A/MP4/AAC en priorité)
-  Future<StreamInfo?> getAudioStreamInfo(String videoId) async {
+  Future<YtStreamInfo?> getAudioStreamInfo(String videoId) async {
     if (!RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(videoId)) {
       if (kDebugMode) debugPrint('[StreamResolver] Identifiant vidéo invalide: "$videoId"');
       return null;
     }
-    
-    // 1. TENTATIVE CLIENT ANDROID (Ultra-rapide ~250ms, sans rate-limit watch page)
-    try {
-      final manifest = await _client.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [
-          YoutubeApiClient.android,
-        ],
-        requireWatchPage: false,
-      ).timeout(const Duration(seconds: 15));
-      
-      final selected = _selectPlatformAudioStream(manifest, safeMode: false);
-      if (selected != null) {
-        if (kDebugMode) debugPrint('[StreamResolver] 🎵 Flux sélectionné: ${selected.bitrate.kiloBitsPerSecond.round()} kbps | Tag: ${selected.tag}');
-        return selected;
-      }
-    } catch (_) {
-      // Échec silencieux, passage au plan B
-    }
 
-    // 2. PLAN B (Multi-clients de secours)
     try {
-      final manifest = await _client.videos.streamsClient.getManifest(
-        videoId,
-        ytClients: [
-          YoutubeApiClient.android,
-          YoutubeApiClient.ios,
-          YoutubeApiClient.androidVr,
-        ],
-        requireWatchPage: false,
-      ).timeout(const Duration(seconds: 15));
-      
-      final selected = _selectPlatformAudioStream(manifest, safeMode: true);
+      final manifest = await _ytClient
+          .getStreamManifest(videoId)
+          .timeout(const Duration(seconds: 20));
+
+      final selected = _selectPlatformAudioStream(manifest, safeMode: false) ??
+          _selectPlatformAudioStream(manifest, safeMode: true);
       if (selected != null) {
-        if (kDebugMode) debugPrint('[StreamResolver] 🛡️ Flux Anti-Blocage sélectionné: ${selected.bitrate.kiloBitsPerSecond.round()} kbps | Tag: ${selected.tag}');
+        if (kDebugMode) {
+          debugPrint('[StreamResolver] 🎵 Flux sélectionné (${selected.clientId}): ${extractTrueAudioBitrateKbps(selected)} kbps audio | Tag: ${selected.tag}');
+        }
         return selected;
       }
     } catch (e) {
-      if (kDebugMode) debugPrint('[StreamResolver] ❌ Échec API de secours pour $videoId: $e');
+      if (kDebugMode) debugPrint('[StreamResolver] ❌ Échec résolution flux autonome pour $videoId: $e');
     }
 
     return null;
@@ -637,7 +635,7 @@ class YtStreamResolver {
       // Les flux progressifs (ratebypass=yes) ou HLS (.m3u8) sont directement
       // consommables par ExoPlayer/AVPlayer sans sonde HTTP bloquante préalable.
       if (isDirectFastStream) {
-        final bitrateKbps = streamInfo.bitrate.kiloBitsPerSecond.round();
+        final bitrateKbps = extractTrueAudioBitrateKbps(streamInfo);
         if (bitrateKbps > 0) {
           onBitrateResolved?.call(bitrateKbps);
         }
@@ -649,7 +647,7 @@ class YtStreamResolver {
 
       bool isPlayable = true;
       try {
-        final probeOffset = math.min(512 * 1024, streamInfo.size.totalBytes ~/ 2);
+        final probeOffset = math.min(512 * 1024, streamInfo.totalBytes ~/ 2);
         final probeReq = http.Request('GET', streamInfo.url)
           ..followRedirects = true
           ..headers['Range'] = 'bytes=$probeOffset-${probeOffset + 1000}'
@@ -665,7 +663,7 @@ class YtStreamResolver {
       }
 
       if (isPlayable) {
-        final bitrateKbps = streamInfo.bitrate.kiloBitsPerSecond.round();
+        final bitrateKbps = extractTrueAudioBitrateKbps(streamInfo);
         if (bitrateKbps > 0) {
           onBitrateResolved?.call(bitrateKbps);
         }
@@ -760,10 +758,19 @@ class YtStreamResolver {
         final candidatePath = p.join(targetDir.path, '${safeArtist}_${safeTitle}_$idTag.$candidateExt');
         if (!p.isWithin(targetDir.path, candidatePath)) continue;
         final existingCandidate = File(candidatePath);
-        if (await existingCandidate.exists() && await existingCandidate.length() > 0) {
-          if (kDebugMode) debugPrint('[StreamResolver] Fichier final déjà présent: ${existingCandidate.path}');
-          onProgress?.call(1.0);
-          return existingCandidate.path;
+        if (await existingCandidate.exists()) {
+          final existingLen = await existingCandidate.length();
+          if (existingLen > 0) {
+            if (kDebugMode) debugPrint('[StreamResolver] Fichier final déjà présent: ${existingCandidate.path}');
+            final estimatedKbps = track.bitrate > 0
+                ? track.bitrate
+                : await _estimatePureAudioFileBitrateKbps(existingCandidate, track.duration);
+            if (estimatedKbps > 0) {
+              onBitrateResolved?.call(estimatedKbps);
+            }
+            onProgress?.call(1.0);
+            return existingCandidate.path;
+          }
         }
       }
 
@@ -776,6 +783,8 @@ class YtStreamResolver {
       sink = tmpFile.openWrite();
       int receivedBytes = 0;
       int declaredBytes = 0;
+
+      int? resolvedDownloadKbps;
 
       if (directStreamUrl != null && isSafeStreamUrl(directStreamUrl)) {
         final directUri = Uri.parse(directStreamUrl);
@@ -806,58 +815,76 @@ class YtStreamResolver {
         }
       } else {
         if (videoId == null) return null;
-        Stream<List<int>>? audioByteStream;
-
+        YtStreamManifest? manifest;
         try {
-          final manifest = await _client.videos.streamsClient.getManifest(
-            videoId,
-            ytClients: [
-              YoutubeApiClient.android,
-            ],
-            requireWatchPage: false,
-          ).timeout(const Duration(seconds: 15));
-          final studioAudio = _selectStudioAudioStream(manifest);
-          if (studioAudio != null) {
-            declaredBytes = studioAudio.size.totalBytes;
-            final kbps = studioAudio.bitrate.kiloBitsPerSecond.round();
-            if (kbps > 0) {
-              onBitrateResolved?.call(kbps);
-              unawaited(DatabaseService.instance.updateTrackBitrate(track.id, kbps));
-            }
-            if (kDebugMode) {
-              debugPrint('[StreamResolver] 📥 Téléchargement flux studio: ${studioAudio.container.name} | Bitrate: $kbps kbps | Tag: ${studioAudio.tag}');
-            }
-            audioByteStream = _client.videos.streamsClient.get(studioAudio);
-          } else {
-            if (kDebugMode) {
-              debugPrint('[StreamResolver] ❌ Aucun flux audio studio trouvé pour $videoId');
-            }
-          }
+          manifest = await _ytClient
+              .getStreamManifest(videoId)
+              .timeout(const Duration(seconds: 20));
         } catch (e, st) {
           if (kDebugMode) {
-            debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-            debugPrint('[StreamResolver] ❌ ERREUR BRUTE API TÉLÉCHARGEMENT pour $videoId:');
-            debugPrint('$e');
-            debugPrint('Type: ${e.runtimeType}');
-            debugPrint('Stack Trace:\n$st');
-            debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+            debugPrint('[StreamResolver] ❌ Erreur getStreamManifest téléchargement pour $videoId: $e\n$st');
           }
         }
-        if (audioByteStream != null) {
-          if (declaredBytes > maxBytes) return null;
-          await for (final List<int> chunk in audioByteStream.timeout(const Duration(seconds: 45))) {
-            receivedBytes += chunk.length;
-            if (receivedBytes > maxBytes) {
-              throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
-            }
-            sink.add(chunk);
-            if (declaredBytes > 0 && onProgress != null) {
-              onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
+
+        bool downloadedFromManifest = false;
+        if (manifest != null) {
+          final studioAudio = _selectStudioAudioStream(manifest);
+          final muxedFallback = _selectMuxedFallbackStream(manifest);
+          final candidates = <YtStreamInfo>[
+            ?studioAudio,
+            if (muxedFallback != null && muxedFallback != studioAudio) muxedFallback,
+          ];
+
+          for (final candidate in candidates) {
+            if (candidate.totalBytes > maxBytes) continue;
+            try {
+              if (receivedBytes > 0) {
+                await sink?.close();
+                sink = tmpFile.openWrite();
+                receivedBytes = 0;
+              }
+              declaredBytes = candidate.totalBytes;
+              final kbps = extractTrueAudioBitrateKbps(candidate);
+              if (kDebugMode) {
+                debugPrint('[StreamResolver] 📥 Téléchargement flux (${candidate.clientId}): ${candidate.container.name} | Audio: $kbps kbps | Tag: ${candidate.tag}');
+              }
+              final audioByteStream = _ytClient.openByteStream(candidate);
+              await for (final List<int> chunk in audioByteStream.timeout(const Duration(seconds: 45))) {
+                receivedBytes += chunk.length;
+                if (receivedBytes > maxBytes) {
+                  throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
+                }
+                sink!.add(chunk);
+                if (declaredBytes > 0 && onProgress != null) {
+                  onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
+                }
+              }
+              if (receivedBytes > 0 && (declaredBytes == 0 || receivedBytes == declaredBytes)) {
+                resolvedDownloadKbps = kbps;
+                downloadedFromManifest = true;
+                break;
+              }
+            } catch (e) {
+              if (e is DownloadException) rethrow;
+              if (kDebugMode) {
+                debugPrint('[StreamResolver] ⚠️ Échec flux tag ${candidate.tag} pour $videoId, tentative fallback: $e');
+              }
             }
           }
-        } else {
-          final streamUrl = await getAudioStreamUrl(videoId);
+        }
+
+        if (!downloadedFromManifest) {
+          if (receivedBytes > 0) {
+            await sink?.close();
+            sink = tmpFile.openWrite();
+            receivedBytes = 0;
+          }
+          final fallbackInfo = await getAudioStreamInfo(videoId);
+          final streamUrl = fallbackInfo?.url.toString() ?? await getAudioStreamUrl(videoId);
           if (streamUrl == null || !isSafeStreamUrl(streamUrl)) return null;
+          if (fallbackInfo != null) {
+            resolvedDownloadKbps = extractTrueAudioBitrateKbps(fallbackInfo);
+          }
 
           final streamUri = Uri.parse(streamUrl);
           final res = await NetworkGuard.getWithRedirects(
@@ -878,7 +905,7 @@ class YtStreamResolver {
             if (receivedBytes > maxBytes) {
               throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
             }
-            sink.add(chunk);
+            sink!.add(chunk);
             if (declaredBytes > 0 && onProgress != null) {
               onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
             }
@@ -886,8 +913,8 @@ class YtStreamResolver {
         }
       }
 
-      await sink.flush();
-      await sink.close();
+      await sink?.flush();
+      await sink?.close();
       sink = null;
 
       if (receivedBytes == 0) return null;
@@ -915,6 +942,14 @@ class YtStreamResolver {
       }
       await tmpFile.rename(targetFile.path);
       tmpFile = null;
+
+      resolvedDownloadKbps ??=
+          await _estimatePureAudioFileBitrateKbps(targetFile, track.duration);
+      if (resolvedDownloadKbps > 0) {
+        onBitrateResolved?.call(resolvedDownloadKbps);
+        unawaited(DatabaseService.instance.updateTrackBitrate(track.id, resolvedDownloadKbps));
+      }
+
       onProgress?.call(1.0);
       return targetFile.path;
     } finally {
@@ -973,6 +1008,31 @@ class YtStreamResolver {
       }
     }
     return null;
+  }
+
+  /// Estimates true audio bitrate from a local file's byte size and track duration,
+  /// ignoring muxed MP4 containers (`mp42` / `isom`) whose size includes 360p video.
+  static Future<int> _estimatePureAudioFileBitrateKbps(File file, int durationSeconds) async {
+    if (durationSeconds <= 0) return 0;
+    try {
+      final header = await _readHeaderBytes(file);
+      final ext = detectExtensionFromHeader(header);
+      if (ext == null) return 0;
+      if (ext == 'm4a' && header.length >= 12) {
+        final brand = String.fromCharCodes(header.sublist(8, 12));
+        // Muxed video+audio MP4 files carry 'mp42' or 'isom'; their byte size
+        // includes H.264 video, so report the standard itag 18 AAC audio rate (96 kbps).
+        if (brand == 'mp42' || brand == 'isom') {
+          return 96;
+        }
+      }
+      final bytes = await file.length();
+      if (bytes <= 0) return 0;
+      final kbps = ((bytes * 8) / durationSeconds / 1000).round();
+      return (kbps >= 24 && kbps <= 384) ? kbps : 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// Nettoie et borne une portion de nom de fichier (bloque aussi les séquences `..` et caractères de contrôle).

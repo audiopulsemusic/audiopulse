@@ -28,7 +28,7 @@ class DatabaseService {
   DatabaseService._internal();
 
   /// Current schema version. Bump this and add a migration to [_migrations].
-  static const int schemaVersion = 9;
+  static const int schemaVersion = 11;
 
   static const Map<int, Future<void> Function(Database)> _migrations = {
     1: _migrateToV1,
@@ -40,6 +40,8 @@ class DatabaseService {
     7: _migrateToV7,
     8: _migrateToV8,
     9: _migrateToV9,
+    10: _migrateToV10,
+    11: _migrateToV11,
   };
 
   Future<Database>? _dbFuture;
@@ -260,11 +262,30 @@ class DatabaseService {
   }
 
   static Future<void> _migrateToV8(Database db) async {
-    await _ensureColumn(db, 'tracks', 'bitrate', 'INTEGER DEFAULT 128');
+    await _ensureColumn(db, 'tracks', 'bitrate', 'INTEGER DEFAULT 0');
   }
 
   static Future<void> _migrateToV9(Database db) async {
     await _ensureColumn(db, 'tracks', 'artistAvatarUrl', 'TEXT DEFAULT ""');
+  }
+
+  static Future<void> _migrateToV10(Database db) async {
+    await _ensureColumn(db, 'tracks', 'localCoverPath', 'TEXT');
+  }
+
+  /// Cleans up legacy unmeasured `DEFAULT 128` rows from v8 and muxed
+  /// video+audio bitrates (> 320 kbps) previously recorded from `itag 18`.
+  static Future<void> _migrateToV11(Database db) async {
+    await db.execute('''
+      UPDATE tracks
+      SET bitrate = CASE WHEN isDownloaded = 1 THEN 96 ELSE 0 END
+      WHERE bitrate > 320
+    ''');
+    await db.execute('''
+      UPDATE tracks
+      SET bitrate = 0
+      WHERE isDownloaded = 0 AND bitrate = 128
+    ''');
   }
 
   /// Adds [column] to [table] during versioned migration.
@@ -359,6 +380,7 @@ class DatabaseService {
       'coverUrl': track.coverUrl,
       'audioUrl': track.audioUrl,
       'localFilePath': track.localFilePath,
+      'localCoverPath': track.localCoverPath,
       'isDownloaded': track.isDownloaded ? 1 : 0,
       'isFavorite': track.isFavorite ? 1 : 0,
       'genre': track.genre,
@@ -385,6 +407,7 @@ class DatabaseService {
       coverUrl: map['coverUrl'] as String,
       audioUrl: map['audioUrl'] as String,
       localFilePath: map['localFilePath'] as String?,
+      localCoverPath: map['localCoverPath'] as String?,
       isDownloaded: (map['isDownloaded'] as int?) == 1,
       isFavorite: (map['isFavorite'] as int?) == 1,
       genre: (map['genre'] as String?) ?? 'Electro',
@@ -404,39 +427,38 @@ class DatabaseService {
     final tracks = maps.map(_mapToTrack).toList();
 
     // Verify filesystem existence for offline tracks: reset any phantom downloaded tracks
+    // and clear stale localCoverPath references if the cover file was removed.
     if (!kIsWeb) {
       final List<Track> verified = [];
       for (final t in tracks) {
         if (t.isDownloaded) {
           final fileExists = t.localFilePath != null && await File(t.localFilePath!).exists();
           if (!fileExists) {
-            // copyWith(localFilePath: null) would keep the old value, so rebuild
-            // the track with the offline fields explicitly cleared.
-            final resetTrack = Track(
-              id: t.id,
-              title: t.title,
-              artist: t.artist,
-              artistId: t.artistId,
-              album: t.album,
-              albumId: t.albumId,
-              coverUrl: t.coverUrl,
-              audioUrl: t.audioUrl,
-              duration: t.duration,
-              genre: t.genre,
-              releaseYear: t.releaseYear,
-              isExplicit: t.isExplicit,
-              ambientColor: t.ambientColor,
+            final resetTrack = t.copyWith(
               isDownloaded: false,
-              localFilePath: null,
-              isFavorite: t.isFavorite,
-              lyrics: t.lyrics,
-              source: t.source,
-              bitrate: t.bitrate,
-              artistAvatarUrl: t.artistAvatarUrl,
+              clearLocalFilePath: true,
+              clearLocalCoverPath: true,
             );
             verified.add(resetTrack);
-            // Sync database asynchronously
-            unawaited(db.update('tracks', {'isDownloaded': 0, 'localFilePath': null}, where: 'id = ?', whereArgs: [t.id]));
+            unawaited(db.update(
+              'tracks',
+              {'isDownloaded': 0, 'localFilePath': null, 'localCoverPath': null},
+              where: 'id = ?',
+              whereArgs: [t.id],
+            ));
+            continue;
+          }
+        }
+        if (t.localCoverPath != null && t.localCoverPath!.isNotEmpty) {
+          final coverExists = await File(t.localCoverPath!).exists();
+          if (!coverExists) {
+            verified.add(t.copyWith(clearLocalCoverPath: true));
+            unawaited(db.update(
+              'tracks',
+              {'localCoverPath': null},
+              where: 'id = ?',
+              whereArgs: [t.id],
+            ));
             continue;
           }
         }
@@ -485,6 +507,13 @@ class DatabaseService {
           final file = File(path);
           if (await file.exists()) {
             await file.delete();
+          }
+        }
+        final coverPath = row['localCoverPath'] as String?;
+        if (coverPath != null) {
+          final coverFile = File(coverPath);
+          if (await coverFile.exists()) {
+            await coverFile.delete();
           }
         }
       }
@@ -543,6 +572,7 @@ class DatabaseService {
     String? localPath,
     bool isDownloaded, {
     int? bitrate,
+    String? localCoverPath,
   }) async {
     final db = await database;
     final Map<String, Object?> values = {
@@ -550,6 +580,11 @@ class DatabaseService {
       'isDownloaded': isDownloaded ? 1 : 0,
       'createdAt': DateTime.now().millisecondsSinceEpoch,
     };
+    if (!isDownloaded && localCoverPath == null) {
+      values['localCoverPath'] = null;
+    } else if (localCoverPath != null) {
+      values['localCoverPath'] = localCoverPath;
+    }
     if (bitrate != null && bitrate > 0) {
       values['bitrate'] = bitrate;
     }
@@ -693,6 +728,7 @@ class DatabaseService {
     String? artistId,
     String? topicChannelId,
     String? avatarUrl,
+    String? bannerUrl,
   }) async {
     final cleanName = artistName.trim();
     if (cleanName.isEmpty) return;
@@ -709,6 +745,9 @@ class DatabaseService {
     final finalAvatar = (avatarUrl != null && avatarUrl.isNotEmpty)
         ? avatarUrl
         : (existing?.avatarUrl ?? '');
+    final finalBanner = (bannerUrl != null && bannerUrl.isNotEmpty)
+        ? bannerUrl
+        : (existing?.bannerUrl ?? '');
 
     await db.insert(
       'artists',
@@ -716,7 +755,7 @@ class DatabaseService {
         'id': finalId,
         'name': existing?.name ?? cleanName,
         'avatarUrl': finalAvatar,
-        'bannerUrl': existing?.bannerUrl ?? '',
+        'bannerUrl': finalBanner,
         'topicChannelId': finalTopicId,
         'bio': existing?.bio ?? '',
         'isFollowing': existing?.isFollowing == true ? 1 : 0,

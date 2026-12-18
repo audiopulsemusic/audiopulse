@@ -16,6 +16,7 @@ import '../services/audio_handler.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
 import '../services/audio_fetch_service.dart';
+import '../services/local_artwork_service.dart';
 import '../models/search_engine_response.dart';
 import '../models/app_view.dart';
 import 'library_controller.dart';
@@ -249,6 +250,7 @@ class AudioProvider extends ChangeNotifier {
   Future<void> _loadTracksFromDatabase() async {
     if (_isDisposed) return;
     try {
+      await LocalArtworkService.instance.initialize();
       await libraryController.refresh();
       if (_isDisposed) return;
       final tracks = libraryController.tracks;
@@ -259,6 +261,7 @@ class AudioProvider extends ChangeNotifier {
       }
       _syncHandlerQueue();
       notifyListeners();
+      unawaited(_backfillDownloadedTrackArtwork(tracks));
     } catch (e) {
       if (_isDisposed) return;
       if (kDebugMode) debugPrint('Database load error, using fallback mock: $e');
@@ -270,6 +273,103 @@ class AudioProvider extends ChangeNotifier {
       notifyListeners();
     }
     await _consumePendingVoiceSearchIfAny();
+  }
+
+  /// Ensures tracks downloaded before local artwork storage (or whose cover was
+  /// cleared) automatically cache their track cover, artist avatar/banner, and
+  /// album covers on disk for true offline rendering.
+  Future<void> _backfillDownloadedTrackArtwork(List<Track> tracks) async {
+    final downloadedArtistIds = <String>{};
+    final downloadedArtistNames = <String>{};
+    final downloadedAlbumIds = <String>{};
+
+    for (final track in tracks) {
+      if (_isDisposed) return;
+      if (!track.isDownloaded) continue;
+      if (track.artistId.trim().isNotEmpty) {
+        downloadedArtistIds.add(track.artistId.trim());
+      }
+      if (track.artist.trim().isNotEmpty) {
+        downloadedArtistNames.add(track.artist.trim().toLowerCase());
+      }
+      if (track.albumId.trim().isNotEmpty) {
+        downloadedAlbumIds.add(track.albumId.trim());
+      }
+      if (track.artistAvatarUrl.isNotEmpty) {
+        await LocalArtworkService.instance.downloadArtwork(track.artistAvatarUrl);
+      }
+      final existingCover = LocalArtworkService.instance.resolveLocalFileSync(
+        track.coverUrl,
+        explicitLocalPath: track.localCoverPath,
+      );
+      if (existingCover != null) {
+        if (track.localCoverPath != existingCover.path) {
+          final synced = track.copyWith(localCoverPath: existingCover.path);
+          await libraryController.upsertTrack(synced);
+          _replaceTrackInState(synced);
+        }
+        continue;
+      }
+      if (track.coverUrl.isEmpty) continue;
+      final downloadedCover =
+          await LocalArtworkService.instance.downloadArtwork(track.coverUrl);
+      if (_isDisposed || downloadedCover == null) continue;
+      final updated = track.copyWith(localCoverPath: downloadedCover);
+      await libraryController.upsertTrack(updated);
+      _replaceTrackInState(updated);
+    }
+
+    if (_isDisposed || (downloadedArtistIds.isEmpty && downloadedArtistNames.isEmpty)) {
+      return;
+    }
+
+    // Rattrape également les avatars et bannières des artistes enregistrés en SQLite
+    try {
+      final artists = await _dbService.getAllArtists();
+      for (final artist in artists) {
+        if (_isDisposed) return;
+        final matches = (artist.id.isNotEmpty && downloadedArtistIds.contains(artist.id)) ||
+            downloadedArtistNames.contains(artist.name.trim().toLowerCase());
+        if (!matches) continue;
+        if (artist.avatarUrl.isNotEmpty) {
+          await LocalArtworkService.instance.downloadArtwork(artist.avatarUrl);
+        }
+        if (artist.bannerUrl.isNotEmpty) {
+          await LocalArtworkService.instance.downloadArtwork(artist.bannerUrl);
+        }
+      }
+    } catch (_) {}
+
+    // Rattrape les pochettes des albums liés aux morceaux et artistes téléchargés
+    try {
+      final albums = await _dbService.getAllAlbums();
+      for (final album in albums) {
+        if (_isDisposed) return;
+        final matches = (album.id.isNotEmpty && downloadedAlbumIds.contains(album.id)) ||
+            (album.artistId.isNotEmpty && downloadedArtistIds.contains(album.artistId)) ||
+            downloadedArtistNames.contains(album.artist.trim().toLowerCase());
+        if (!matches || album.coverUrl.isEmpty) continue;
+        await LocalArtworkService.instance.downloadArtwork(album.coverUrl);
+      }
+    } catch (_) {}
+  }
+
+  void _replaceTrackInState(Track updated) {
+    if (_isDisposed) return;
+    bool changed = false;
+    final qIdx = _queue.indexWhere((t) => t.id == updated.id);
+    if (qIdx != -1) {
+      _queue[qIdx] = updated;
+      changed = true;
+    }
+    if (_currentTrack?.id == updated.id) {
+      _currentTrack = updated;
+      changed = true;
+    }
+    if (changed) {
+      _syncHandlerQueue();
+      notifyListeners();
+    }
   }
 
   void _initAudioService() {
@@ -542,7 +642,10 @@ class AudioProvider extends ChangeNotifier {
           album: track.album.isNotEmpty ? track.album : 'Single',
           title: track.title,
           artist: track.artist,
-          artUri: track.coverUrl.isNotEmpty ? Uri.tryParse(track.coverUrl) : null,
+          artUri: LocalArtworkService.instance.resolveArtUri(
+            track.coverUrl,
+            localCoverPath: track.localCoverPath,
+          ),
           duration: track.duration > 0 ? Duration(seconds: track.duration) : null,
         ),
       );
@@ -566,9 +669,14 @@ class AudioProvider extends ChangeNotifier {
     if (!effectiveTrack.isDownloaded) {
       final localFile = await _fetchService.streamResolver.findExistingDownloadedFile(effectiveTrack);
       if (localFile != null) {
+        final localCover = LocalArtworkService.instance.resolveLocalFileSync(
+          effectiveTrack.coverUrl,
+          explicitLocalPath: effectiveTrack.localCoverPath,
+        );
         effectiveTrack = effectiveTrack.copyWith(
           isDownloaded: true,
           localFilePath: localFile,
+          localCoverPath: localCover?.path,
         );
       }
     }
@@ -665,7 +773,10 @@ class AudioProvider extends ChangeNotifier {
               album: effectiveTrack.album.isNotEmpty ? effectiveTrack.album : 'Single',
               title: effectiveTrack.title,
               artist: effectiveTrack.artist,
-              artUri: effectiveTrack.coverUrl.isNotEmpty ? Uri.tryParse(effectiveTrack.coverUrl) : null,
+              artUri: LocalArtworkService.instance.resolveArtUri(
+                effectiveTrack.coverUrl,
+                localCoverPath: effectiveTrack.localCoverPath,
+              ),
               duration: effectiveTrack.duration > 0 ? Duration(seconds: effectiveTrack.duration) : null,
             )
           : null;
@@ -1052,10 +1163,28 @@ class AudioProvider extends ChangeNotifier {
         }
       }
       await libraryController.setDownload(trackId, null, false);
-      _queue = _queue.map((t) => t.id == trackId ? t.copyWith(isDownloaded: false, clearLocalFilePath: true) : t).toList();
+      _queue = _queue
+          .map((t) => t.id == trackId
+              ? t.copyWith(
+                  isDownloaded: false,
+                  clearLocalFilePath: true,
+                  clearLocalCoverPath: true,
+                )
+              : t)
+          .toList();
       if (_currentTrack?.id == trackId) {
-        _currentTrack = _currentTrack!.copyWith(isDownloaded: false, clearLocalFilePath: true);
+        _currentTrack = _currentTrack!.copyWith(
+          isDownloaded: false,
+          clearLocalFilePath: true,
+          clearLocalCoverPath: true,
+        );
       }
+      await LocalArtworkService.instance.deleteIfUnreferenced(
+        localCoverPath: current.localCoverPath,
+        coverUrl: current.coverUrl,
+        remainingDownloadedTracks: libraryController.tracks,
+      );
+      _syncHandlerQueue();
       notifyListeners();
       return;
     }
@@ -1070,7 +1199,7 @@ class AudioProvider extends ChangeNotifier {
     final artistName = current.artist.trim();
     final artistId = current.artistId.trim();
 
-    // Enrich metadata (including artistAvatarUrl) via artistId or artistName fallback.
+    // Enrich metadata (including artistAvatarUrl & local disk cache) via artistId or artistName fallback.
     if (artistName.isNotEmpty || artistId.isNotEmpty) {
       try {
         final channelDetails = await _fetchService.getArtistChannelDetails(
@@ -1081,6 +1210,10 @@ class AudioProvider extends ChangeNotifier {
           final effectiveArtistId = artistId.isNotEmpty
               ? artistId
               : 'artist_${artistName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}';
+          await LocalArtworkService.instance.downloadArtwork(channelDetails.logoUrl);
+          if (channelDetails.bannerUrl.isNotEmpty) {
+            unawaited(LocalArtworkService.instance.downloadArtwork(channelDetails.bannerUrl));
+          }
           updatedTrack = updatedTrack.copyWith(
             artistAvatarUrl: channelDetails.logoUrl,
           );
@@ -1093,6 +1226,8 @@ class AudioProvider extends ChangeNotifier {
             tracks: [],
             albums: [],
           ));
+        } else if (updatedTrack.artistAvatarUrl.isNotEmpty) {
+          await LocalArtworkService.instance.downloadArtwork(updatedTrack.artistAvatarUrl);
         }
       } catch (e) {
         if (kDebugMode) debugPrint('Error saving artist details: $e');
@@ -1102,6 +1237,9 @@ class AudioProvider extends ChangeNotifier {
           final discography = await _fetchService.getArtistReleasesAndPlaylists(artistName, artistId: artistId);
           for (final release in discography.releases) {
             await _dbService.insertOrUpdateAlbum(release);
+            if (release.coverUrl.isNotEmpty) {
+              unawaited(LocalArtworkService.instance.downloadArtwork(release.coverUrl));
+            }
           }
         } catch (e) {
           if (kDebugMode) debugPrint('Error saving artist releases: $e');
@@ -1112,10 +1250,18 @@ class AudioProvider extends ChangeNotifier {
     try {
       final match = await _fetchService.findMatchingReleaseTrack(current);
       if (match.matchedTrack != null && match.matchedAlbum != null) {
+        final matchedCoverUrl = match.matchedAlbum!.coverUrl;
+        String? matchedLocalCover = updatedTrack.localCoverPath;
+        if (matchedCoverUrl.isNotEmpty) {
+          matchedLocalCover =
+              await LocalArtworkService.instance.downloadArtwork(matchedCoverUrl) ??
+                  matchedLocalCover;
+        }
         updatedTrack = updatedTrack.copyWith(
           album: match.matchedAlbum!.title,
           albumId: match.matchedAlbum!.id,
-          coverUrl: match.matchedAlbum!.coverUrl,
+          coverUrl: matchedCoverUrl.isNotEmpty ? matchedCoverUrl : updatedTrack.coverUrl,
+          localCoverPath: matchedLocalCover,
           artistId: artistId.isNotEmpty ? artistId : match.matchedAlbum!.artistId,
         );
         await _dbService.insertOrUpdateAlbum(match.matchedAlbum!);
@@ -1134,9 +1280,21 @@ class AudioProvider extends ChangeNotifier {
           ambientColor: current.ambientColor,
           tracks: [],
         ));
+        if (current.coverUrl.isNotEmpty) {
+          unawaited(LocalArtworkService.instance.downloadArtwork(current.coverUrl));
+        }
       }
     } catch (e) {
       if (kDebugMode) debugPrint('Error detecting track album on download: $e');
+    }
+
+    if ((updatedTrack.localCoverPath == null || updatedTrack.localCoverPath!.isEmpty) &&
+        updatedTrack.coverUrl.isNotEmpty) {
+      final fallbackLocalCover =
+          await LocalArtworkService.instance.downloadArtwork(updatedTrack.coverUrl);
+      if (fallbackLocalCover != null) {
+        updatedTrack = updatedTrack.copyWith(localCoverPath: fallbackLocalCover);
+      }
     }
 
     await libraryController.upsertTrack(updatedTrack);
@@ -1144,6 +1302,7 @@ class AudioProvider extends ChangeNotifier {
     if (_currentTrack?.id == trackId) {
       _currentTrack = updatedTrack;
     }
+    _syncHandlerQueue();
     notifyListeners();
   }
 
@@ -1225,6 +1384,7 @@ class AudioProvider extends ChangeNotifier {
     _queue = [];
     _currentAlbumTracks = [];
     _fetchService.clearCache();
+    await LocalArtworkService.instance.clearAllCovers();
     await _dbService.clearAllData();
     await libraryController.refresh();
     _syncHandlerQueue();

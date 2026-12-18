@@ -325,7 +325,7 @@ class _SearchViewState extends State<SearchView> {
           if (videoId != null && videoId.isNotEmpty) {
             final info = await AudioFetchService.instance.streamResolver.getAudioStreamInfo(videoId);
             if (info != null) {
-              final kbps = info.bitrate.kiloBitsPerSecond.round();
+              final kbps = YtStreamResolver.extractTrueAudioBitrateKbps(info);
               if (kbps > 0) {
                 await DatabaseService.instance.updateTrackBitrate(track.id, kbps);
                 if (mounted && (generation == null || generation == _searchGeneration)) {

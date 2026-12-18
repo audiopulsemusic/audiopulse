@@ -50,7 +50,9 @@ class AlbumPlaylistStage extends StatelessWidget {
         ? title
         : (matchTrack.album.isNotEmpty ? matchTrack.album : matchTrack.title);
     final effectiveArtist = (artist != null && artist.isNotEmpty) ? artist : matchTrack.artist;
-    final effectiveCover = (coverUrl != null && coverUrl.isNotEmpty) ? coverUrl : matchTrack.coverUrl;
+    final effectiveCover = (coverUrl != null && coverUrl.isNotEmpty)
+        ? coverUrl
+        : matchTrack.effectiveCoverUrl;
 
     return showModalBottomSheet(
       context: context,

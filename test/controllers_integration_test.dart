@@ -88,7 +88,7 @@ void main() {
       var streamCalls = 0;
       final controller = DownloadController(
         library: LibraryController(),
-        fetchStream: (track, onProgress) async {
+        fetchStream: (track, onProgress, _) async {
           streamCalls++;
           await Future<void>.delayed(const Duration(milliseconds: 20));
           return '/tmp/${track.id}.m4a';
@@ -108,7 +108,7 @@ void main() {
       final controller = DownloadController(
         library: LibraryController(),
         retryDelay: const Duration(milliseconds: 1),
-        fetchStream: (track, onProgress) async {
+        fetchStream: (track, onProgress, _) async {
           attempts++;
           // First four attempts behave like a transient YouTube block.
           if (attempts < 5) return null;
@@ -126,7 +126,7 @@ void main() {
       final controller = DownloadController(
         library: LibraryController(),
         retryDelay: const Duration(milliseconds: 1),
-        fetchStream: (track, onProgress) async {
+        fetchStream: (track, onProgress, _) async {
           attempts++;
           return null;
         },
@@ -139,7 +139,7 @@ void main() {
     test('progress is removed once the download settles', () async {
       final controller = DownloadController(
         library: LibraryController(),
-        fetchStream: (track, onProgress) async {
+        fetchStream: (track, onProgress, _) async {
           if (onProgress != null) onProgress(0.5);
           await Future<void>.delayed(const Duration(milliseconds: 10));
           return '/tmp/a.m4a';
