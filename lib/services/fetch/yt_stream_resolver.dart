@@ -859,10 +859,21 @@ class YtStreamResolver {
         bool downloadedFromManifest = false;
         if (manifest != null) {
           final studioAudio = _selectStudioAudioStream(manifest);
+          final mp4AudioOnly = manifest.audioOnly.where(
+            (stream) => stream.container == YtStreamContainer.mp4,
+          );
+          final mp4AudioFallback = mp4AudioOnly.isNotEmpty
+              ? mp4AudioOnly.withHighestBitrate()
+              : null;
           final muxedFallback = _selectMuxedFallbackStream(manifest);
           final candidates = <YtStreamInfo>[
             ?studioAudio,
-            if (muxedFallback != null && muxedFallback != studioAudio) muxedFallback,
+            if (mp4AudioFallback != null && mp4AudioFallback != studioAudio)
+              mp4AudioFallback,
+            if (muxedFallback != null &&
+                muxedFallback != studioAudio &&
+                muxedFallback != mp4AudioFallback)
+              muxedFallback,
           ];
 
           for (final candidate in candidates) {
@@ -870,6 +881,7 @@ class YtStreamResolver {
             try {
               if (receivedBytes > 0) {
                 await sink?.close();
+                if (await tmpFile.exists()) await tmpFile.delete();
                 sink = tmpFile.openWrite();
                 receivedBytes = 0;
               }
