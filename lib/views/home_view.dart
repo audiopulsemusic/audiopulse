@@ -5,10 +5,13 @@ import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
 import '../models/track.dart';
 import '../models/album.dart';
+import '../models/app_view.dart';
 import '../models/artist.dart';
 import '../theme/app_theme.dart';
+import '../widgets/album_playlist_stage.dart';
 import '../widgets/app_network_image.dart';
 import '../widgets/track_tile.dart';
+import '../widgets/view_hero_banner.dart';
 import '../services/database_service.dart';
 import '../services/audio_fetch_service.dart';
 import '../services/local_artwork_service.dart';
@@ -60,164 +63,26 @@ class HomeView extends StatefulWidget {
 class _HomeViewState extends State<HomeView> {
   String _searchQuery = '';
   String _activeFilter = 'tracks'; // 'tracks', 'artists', 'albums'
-  String? _expandedArtistKey;
 
-  void _showAlbumBottomSheet(BuildContext context, _LibraryAlbumItem item) {
-    final audio = context.read<AudioProvider>();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: const Color(0xFF0F131E),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      isScrollControlled: true,
-      builder: (context) {
-        return DraggableScrollableSheet(
-          initialChildSize: 0.65,
-          minChildSize: 0.4,
-          maxChildSize: 0.9,
-          expand: false,
-          builder: (context, scrollController) {
-            return Container(
-              padding: const EdgeInsets.only(top: 16, bottom: 32),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Row(
-                      children: [
-                        AppNetworkImage(
-                          imageUrl: item.coverUrl,
-                          width: 64,
-                          height: 64,
-                          borderRadius: 14,
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                item.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppTheme.textMuted,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${item.tracks.length} ${item.tracks.length > 1 ? "titres" : "titre"}',
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppTheme.primaryPink,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        ElevatedButton.icon(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            if (item.tracks.isNotEmpty) {
-                              audio.playTrack(item.tracks.first, item.tracks);
-                            }
-                          },
-                          icon: const Icon(LucideIcons.play, size: 14),
-                          label: const Text(
-                            'Tout lire',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primaryPink,
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  const Divider(color: Colors.white10, height: 1),
-                  const SizedBox(height: 8),
-                  Expanded(
-                    child: ListView.separated(
-                      controller: scrollController,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 8,
-                      ),
-                      itemCount: item.tracks.length,
-                      separatorBuilder: (context, index) =>
-                          const SizedBox(height: 8),
-                      itemBuilder: (context, idx) {
-                        final track = item.tracks[idx];
-                        return TrackTile(
-                          track: track,
-                          playlistContext: item.tracks,
-                          showDownloadButton: true,
-                          onTap: () {
-                            Navigator.pop(context);
-                            audio.playTrack(track, item.tracks);
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
+  List<Track>? _lastAllTracks;
+  String _lastComputedQuery = '';
+  List<Track> _cachedFilteredTracks = const [];
+  Map<String, ({String artistId, String avatarUrl, List<Track> tracks})>
+      _cachedArtistGroups = const {};
+  List<String> _cachedSortedArtistNames = const [];
+  List<_LibraryAlbumItem> _cachedSortedAlbums = const [];
 
-  @override
-  Widget build(BuildContext context) {
-    final allTracks = context.select<AudioProvider, List<Track>>(
-      (a) => a.allTracks,
-    );
+  void _ensureDerivedLibraryLists(List<Track> allTracks) {
+    if (identical(allTracks, _lastAllTracks) &&
+        _searchQuery == _lastComputedQuery) {
+      return;
+    }
+    _lastAllTracks = allTracks;
+    _lastComputedQuery = _searchQuery;
 
+    final q = _searchQuery.toLowerCase().trim();
     final filteredTracks =
         allTracks.where((t) {
-          final q = _searchQuery.toLowerCase().trim();
           return q.isEmpty ||
               t.title.toLowerCase().contains(q) ||
               t.artist.toLowerCase().contains(q) ||
@@ -301,6 +166,36 @@ class _HomeViewState extends State<HomeView> {
     final sortedAlbums = albumGroups.values.toList()
       ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
 
+    _cachedFilteredTracks = filteredTracks;
+    _cachedArtistGroups = artistGroups;
+    _cachedSortedArtistNames = sortedArtistNames;
+    _cachedSortedAlbums = sortedAlbums;
+  }
+
+  void _showAlbumBottomSheet(BuildContext context, _LibraryAlbumItem item) {
+    AlbumPlaylistStage.showAsBottomSheet(
+      context,
+      localTracks: item.tracks,
+      title: item.title,
+      artist: item.artist,
+      coverUrl: item.coverUrl,
+      genre: item.genre,
+      ambientColor: AppTheme.parseHexColor(item.ambientColor),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final allTracks = context.select<AudioProvider, List<Track>>(
+      (a) => a.allTracks,
+    );
+
+    _ensureDerivedLibraryLists(allTracks);
+    final filteredTracks = _cachedFilteredTracks;
+    final artistGroups = _cachedArtistGroups;
+    final sortedArtistNames = _cachedSortedArtistNames;
+    final sortedAlbums = _cachedSortedAlbums;
+
     return CustomScrollView(
       physics: const BouncingScrollPhysics(),
       slivers: [
@@ -309,102 +204,26 @@ class _HomeViewState extends State<HomeView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [
-                      Color(0x3310B981),
-                      Color(0x1F06B6D4),
-                      Color(0x150A0D14),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
+              ViewHeroBanner(
+                tagIcon: LucideIcons.library,
+                tagLabel: 'BIBLIOTHÈQUE UNIFIÉE',
+                title: 'Bibliothèque',
+                subtitle: 'Vos musiques, artistes et albums sauvegardés et hors-ligne.',
+                accentColor: AppTheme.accentEmerald,
+                secondaryColor: AppTheme.accentCyan,
+                trailing: Text(
+                  '${allTracks.length} titres',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    color: AppTheme.textSecondary,
+                    fontWeight: FontWeight.bold,
                   ),
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: const Color(0x3310B981)),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x1110B981),
-                      blurRadius: 20,
-                      offset: Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0x3310B981),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: const Color(0x4D10B981)),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                LucideIcons.library,
-                                size: 11,
-                                color: AppTheme.accentEmerald,
-                              ),
-                              SizedBox(width: 5),
-                              Text(
-                                'BIBLIOTHÈQUE UNIFIÉE',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.accentEmerald,
-                                  letterSpacing: 1.1,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Text(
-                          '${allTracks.length} titres',
-                          style: const TextStyle(
-                            fontSize: 10,
-                            color: AppTheme.textSecondary,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Bibliothèque',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                        color: Colors.white,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Vos musiques, artistes et albums sauvegardés et hors-ligne.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppTheme.textSecondary,
-                        height: 1.3,
-                      ),
-                    ),
-                  ],
                 ),
               ),
               const SizedBox(height: 16),
               Container(
                 decoration: BoxDecoration(
-                  color: const Color(0xCC0E121B),
+                  color: AppTheme.surfaceInput,
                   borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: const Color(0x26FFFFFF)),
                 ),
@@ -497,9 +316,9 @@ class _HomeViewState extends State<HomeView> {
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
               decoration: BoxDecoration(
-                color: const Color(0x800E121B),
+                color: AppTheme.surfaceCard,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0x1AFFFFFF)),
+                border: Border.all(color: AppTheme.borderLight),
               ),
               child: Center(
                 child: Column(
@@ -614,7 +433,16 @@ class _HomeViewState extends State<HomeView> {
             ),
           ),
 
-        const SliverToBoxAdapter(child: SizedBox(height: 170)),
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: AppTheme.bottomDockClearance(
+              context,
+              hasTrack: context.select<AudioProvider, bool>(
+                (a) => a.currentTrack != null,
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -767,7 +595,6 @@ class _HomeViewState extends State<HomeView> {
             final itemIndex = idx ~/ 2;
             final artistName = sortedArtistNames[itemIndex];
             final group = artistGroups[artistName]!;
-            final isExpanded = _expandedArtistKey == artistName;
 
             return Container(
               decoration: BoxDecoration(
@@ -775,111 +602,74 @@ class _HomeViewState extends State<HomeView> {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: const Color(0x1FFFFFFF)),
               ),
-              child: Column(
-                children: [
-                  InkWell(
-                    onTap: () {
-                      setState(() {
-                        _expandedArtistKey = isExpanded ? null : artistName;
-                      });
-                    },
-                    borderRadius: BorderRadius.circular(16),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        children: [
-                          _ArtistAvatarWidget(
-                            key: ValueKey(
-                              'lib_artist_${artistName.toLowerCase()}',
-                            ),
-                            artistName: artistName,
-                            artistId: group.artistId,
-                            initialAvatarUrl: group.avatarUrl,
-                            size: 44,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  artistName,
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.white,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                Text(
-                                  '${group.tracks.length} ${group.tracks.length > 1 ? "titres" : "titre"}',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: AppTheme.textMuted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: () {
-                              final audio = context.read<AudioProvider>();
-                              audio.setSelectedArtist(
-                                Artist(
-                                  id: group.artistId,
-                                  name: artistName,
-                                  avatarUrl: group.avatarUrl,
-                                  bannerUrl: '',
-                                  bio: '',
-                                  isFollowing: false,
-                                  tracks: group.tracks,
-                                ),
-                              );
-                              audio.setActiveView('artist');
-                            },
-                            icon: const Icon(
-                              LucideIcons.external_link,
-                              size: 16,
-                              color: AppTheme.textSecondary,
-                            ),
-                            tooltip: 'Ouvrir la page artiste',
-                          ),
-                          Icon(
-                            isExpanded
-                                ? LucideIcons.chevron_up
-                                : LucideIcons.chevron_down,
-                            size: 16,
-                            color: AppTheme.textMuted,
-                          ),
-                        ],
-                      ),
+              child: InkWell(
+                onTap: () {
+                  context.read<AudioProvider>().selectArtistAndNavigate(
+                    Artist(
+                      id: group.artistId.isNotEmpty
+                          ? group.artistId
+                          : 'lib_artist_${artistName.toLowerCase()}',
+                      name: artistName,
+                      avatarUrl: group.avatarUrl,
+                      bannerUrl: '',
+                      bio: '',
+                      isFollowing: false,
+                      tracks: group.tracks,
                     ),
+                    libraryOnly: true,
+                    returnView: AppView.home,
+                  );
+                },
+                borderRadius: BorderRadius.circular(16),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
                   ),
-                  if (isExpanded) ...[
-                    const Divider(color: Colors.white10, height: 1),
-                    Padding(
-                      padding: const EdgeInsets.all(10),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: group.tracks.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 6),
-                        itemBuilder: (context, tIdx) {
-                          final track = group.tracks[tIdx];
-                          return TrackTile(
-                            track: track,
-                            playlistContext: group.tracks,
-                            showDownloadButton: true,
-                          );
-                        },
+                  child: Row(
+                    children: [
+                      _ArtistAvatarWidget(
+                        key: ValueKey(
+                          'lib_artist_${artistName.toLowerCase()}',
+                        ),
+                        artistName: artistName,
+                        artistId: group.artistId,
+                        initialAvatarUrl: group.avatarUrl,
+                        size: 44,
                       ),
-                    ),
-                  ],
-                ],
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              artistName,
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              '${group.tracks.length} ${group.tracks.length > 1 ? "titres" : "titre"}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppTheme.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        LucideIcons.chevron_right,
+                        size: 16,
+                        color: AppTheme.textMuted,
+                      ),
+                    ],
+                  ),
+                ),
               ),
             );
           },

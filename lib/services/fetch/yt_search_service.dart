@@ -20,6 +20,8 @@ import 'yt_utils.dart';
 class YtSearchService {
   final YoutubeExplode _client;
   final YtMusicInnertubeService _innertubeService;
+  final http.Client _httpClient;
+  final bool _ownsHttpClient;
 
   // Search results Cache (Clean Query -> List<Track>)
   final Map<String, List<Track>> _searchCache = {};
@@ -37,8 +39,17 @@ class YtSearchService {
   YtSearchService({
     YoutubeExplode? client,
     YtMusicInnertubeService? innertubeService,
+    http.Client? httpClient,
   })  : _client = client ?? YoutubeExplode(),
-        _innertubeService = innertubeService ?? YtMusicInnertubeService(client: client);
+        _innertubeService = innertubeService ?? YtMusicInnertubeService(client: client),
+        _httpClient = httpClient ?? http.Client(),
+        _ownsHttpClient = httpClient == null;
+
+  void dispose() {
+    if (_ownsHttpClient) {
+      _httpClient.close();
+    }
+  }
 
   void clearCache() {
     _searchCache.clear();
@@ -325,7 +336,7 @@ class YtSearchService {
     }
 
     try {
-      final res = await http.post(
+      final res = await _httpClient.post(
         Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
         headers: const {
           'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
@@ -380,7 +391,7 @@ class YtSearchService {
                       }
                     }
                   }
-                  if (album == 'Single Web' && runs.length > 2) {
+                  if (album == 'Streaming Web' && runs.length > 2) {
                     album = runs[2]['text'] ?? 'Streaming Web';
                   }
                 }
@@ -396,7 +407,7 @@ class YtSearchService {
                       break;
                     }
                   }
-                  if (album == 'Single Web') {
+                  if (album == 'Streaming Web') {
                     album = runs[0]['text'] ?? album;
                   }
                 }
@@ -414,11 +425,20 @@ class YtSearchService {
               final isExplicitTrack = YtUtils.extractIsExplicitFromRenderer(renderer);
 
               if (title.isNotEmpty && vId.isNotEmpty && !tracks.any((t) => t.id == vId)) {
-                final cleaned = YtUtils.parseCleanTitleAndArtist(title, artist);
+                final cleanArtist = artist.isNotEmpty
+                    ? artist
+                        .replaceAll(' - Topic', '')
+                        .replaceAll(' Official', '')
+                        .replaceAll(' VEVO', '')
+                        .trim()
+                    : YtUtils.parseCleanTitleAndArtist(title, artist)['artist']!;
+                final cleanSongTitle = artist.isNotEmpty
+                    ? title.trim()
+                    : YtUtils.parseCleanTitleAndArtist(title, artist)['title']!;
                 tracks.add(Track(
                   id: vId,
-                  title: cleaned['title']!,
-                  artist: cleaned['artist']!,
+                  title: cleanSongTitle,
+                  artist: cleanArtist,
                   artistId: artistId,
                   album: album,
                   albumId: albumBrowseId,
@@ -479,7 +499,7 @@ class YtSearchService {
     }
 
     try {
-      final res = await http.post(
+      final res = await _httpClient.post(
         Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
         headers: const {
           'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
@@ -743,11 +763,22 @@ class YtSearchService {
       final cleanPlId = rawId.startsWith('VL') ? rawId.substring(2) : rawId;
 
       String resolvedBrowseId = '';
+      final hasExplicitCollectionId = isMprebAlbum ||
+          rawId.startsWith('OLAK5uy_') ||
+          rawId.startsWith('VL') ||
+          rawId.startsWith('PL');
 
-      // === LE FAMEUX TEST DU POIDS (DATA-DRIVEN) ===
-      // Au lieu de faire aveuglément confiance à l'ID retourné par la recherche,
-      // on aspire la discographie officielle et on prend l'édition la plus remplie.
-      if (track.artist.isNotEmpty && track.album.isNotEmpty && track.album != "Single" && track.album != "Single Web" && track.album != "Streaming Web") {
+      // Chemin direct (~250 ms) : si l'ID officiel de l'album / playlist est déjà connu,
+      // on appelle directement /browse sans aspirer toute la discographie de l'artiste.
+      if (hasExplicitCollectionId) {
+        resolvedBrowseId =
+            (isMprebAlbum || rawId.startsWith('VL')) ? rawId : 'VL$cleanPlId';
+      } else if (track.artist.isNotEmpty &&
+          track.album.isNotEmpty &&
+          track.album != "Single" &&
+          track.album != "Single Web" &&
+          track.album != "Streaming Web") {
+        // Fallback data-driven uniquement quand aucun albumId explicite n'est présent.
         try {
           final discography = await _innertubeService.getArtistReleasesAndPlaylists(track.artist, artistId: track.artistId);
           final matchingAlbums = discography.releases.where((a) {
@@ -757,7 +788,6 @@ class YtSearchService {
           }).toList();
 
           if (matchingAlbums.isNotEmpty) {
-            // Tri décroissant : L'album avec le plus de pistes (Deluxe/Extended) passe en N°1
             matchingAlbums.sort((a, b) => b.tracksCount.compareTo(a.tracksCount));
             resolvedBrowseId = matchingAlbums.first.id;
           }
@@ -772,7 +802,7 @@ class YtSearchService {
         // Resolve official album browseId via YouTube Music InnerTube Albums search
         try {
           final query = '${track.artist} ${track.album}'.trim();
-          final ytmSearch = await http.post(
+          final ytmSearch = await _httpClient.post(
             Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
             headers: {
               'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
@@ -871,7 +901,7 @@ class YtSearchService {
                 ? resolvedBrowseId
                 : (isMprebAlbum || rawId.startsWith('VL') ? rawId : 'VL$cleanPlId');
 
-            final res = await http.post(
+            final res = await _httpClient.post(
               Uri.parse('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false'),
               headers: {
                 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',

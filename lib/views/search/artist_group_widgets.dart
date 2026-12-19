@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
 import '../../models/album.dart';
+import '../../models/app_view.dart';
 import '../../models/artist.dart';
 import '../../models/track.dart';
 import '../../providers/audio_provider.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/album_horizontal_carousel.dart';
 import '../../widgets/app_network_image.dart';
 import '../../widgets/track_tile.dart';
 import 'search_skeletons.dart';
@@ -55,6 +57,7 @@ class ArtistGroupBlock extends StatelessWidget {
             artistId: artistId,
             fallbackName: artistName,
             artistAvatarUrl: artistAvatarUrl,
+            tracks: tracks,
             trackCount: tracks.length,
             isResolvingTarget: isResolvingTarget,
           ),
@@ -85,7 +88,6 @@ class ArtistGroupBlock extends StatelessWidget {
               return TrackTile(
                 track: track,
                 playlistContext: tracks,
-                showQualityBadge: false,
                 showDownloadButton: true,
               );
             },
@@ -101,6 +103,7 @@ class ArtistGroupHeader extends StatelessWidget {
   final String artistId;
   final String fallbackName;
   final String artistAvatarUrl;
+  final List<Track> tracks;
   final int trackCount;
   final bool isResolvingTarget;
 
@@ -109,6 +112,7 @@ class ArtistGroupHeader extends StatelessWidget {
     required this.artistId,
     required this.fallbackName,
     this.artistAvatarUrl = '',
+    this.tracks = const [],
     required this.trackCount,
     this.isResolvingTarget = false,
   });
@@ -150,10 +154,14 @@ class ArtistGroupHeader extends StatelessWidget {
           avatarUrl: artistAvatarUrl,
           bannerUrl: '',
           bio: 'Artiste Officiel',
-          tracks: const [],
+          tracks: tracks,
           albums: const [],
         );
-        audio.selectArtistAndNavigate(artistObj);
+        audio.selectArtistAndNavigate(
+          artistObj,
+          libraryOnly: false,
+          returnView: AppView.search,
+        );
       },
       borderRadius: BorderRadius.circular(12),
       child: Padding(
@@ -314,41 +322,9 @@ class ArtistDiscographySection extends StatelessWidget {
   }
 
   Widget _buildHorizontalCarousel(BuildContext context, List<Album> items) {
-    return SizedBox(
-      height: 145,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: items.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 12),
-        itemBuilder: (context, idx) {
-          final album = items[idx];
-          return InkWell(
-            onTap: () => onAlbumTap(album),
-            borderRadius: BorderRadius.circular(14),
-            child: SizedBox(
-              width: 100,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AppNetworkImage(
-                    imageUrl: album.coverUrl,
-                    width: 100,
-                    height: 100,
-                    borderRadius: 14,
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    album.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, color: Colors.white, fontWeight: FontWeight.bold),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+    return AlbumHorizontalCarousel(
+      items: items,
+      onAlbumTap: onAlbumTap,
     );
   }
 }

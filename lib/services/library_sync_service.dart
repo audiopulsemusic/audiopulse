@@ -3,12 +3,14 @@ import 'package:flutter/foundation.dart';
 import '../models/album.dart';
 import '../models/track.dart';
 import '../models/artist.dart';
-import 'audio_fetch_service.dart';
+import 'fetch/yt_utils.dart';
 import 'database_service.dart';
 
 class LibrarySyncService {
   static final LibrarySyncService instance = LibrarySyncService._internal();
   LibrarySyncService._internal();
+
+  static final RegExp _videoIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
 
   bool _isPaused = false;
   bool _isCancelled = false;
@@ -17,7 +19,11 @@ class LibrarySyncService {
   void resume() => _isPaused = false;
   void cancel() => _isCancelled = true;
 
-  /// Synchronise une liste de SORTIES (Albums/Singles).
+  /// Synchronise une liste d'entrées provenant d'Apple Music ou d'un fichier CSV.
+  ///
+  /// Formats acceptés :
+  /// - Apple Music : `"Titre|||Artiste|||Album|||Duration"`
+  /// - CSV enrichi : `"Titre|||Artiste|||Album|||Duration|||VideoId|||Source"`
   Future<void> syncReleases(
     List<String> releases, {
     required Function(int currentIndex, int total, String currentItemName) onProgress,
@@ -39,15 +45,20 @@ class LibrarySyncService {
       }
       if (_isCancelled) break;
 
-      final release = releases[i]; // Format "Titre|||Artiste|||Album|||Duration"
+      final release = releases[i];
       final parts = release.split('|||');
       if (parts.length < 2) continue;
-      
+
       final trackTitle = parts[0].trim();
       String rawArtistName = parts[1].trim();
-      final albumName = parts.length > 2 ? parts[2].trim() : 'Single';
+      final albumName = parts.length > 2 && parts[2].trim().isNotEmpty
+          ? parts[2].trim()
+          : 'Single';
       final durationStr = parts.length > 3 ? parts[3].trim() : '0';
       final int duration = int.tryParse(durationStr) ?? 0;
+      final rawVideoId = parts.length > 4 ? parts[4].trim() : '';
+      final hasValidVideoId = _videoIdRegex.hasMatch(rawVideoId);
+      final rawSource = parts.length > 5 ? parts[5].trim().toLowerCase() : '';
 
       if (trackTitle.isEmpty || trackTitle.toLowerCase() == 'inconnu' || trackTitle.toLowerCase() == 'unknown') continue;
       if (rawArtistName.isEmpty || rawArtistName.toLowerCase() == 'inconnu' || rawArtistName.toLowerCase() == 'unknown artist') continue;
@@ -61,7 +72,7 @@ class LibrarySyncService {
       if (artistName.contains(', ')) {
         artistName = artistName.split(', ')[0].trim();
       }
-      
+
       if (i % 10 == 0) {
         onProgress(i + 1, total, "$trackTitle - $artistName");
       }
@@ -69,7 +80,19 @@ class LibrarySyncService {
       try {
         final artistId = "local_art_${artistName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}";
         final albumId = "local_alb_${albumName.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}_$artistId";
-        final trackId = "local_trk_${trackTitle.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}_$albumId";
+        final trackId = hasValidVideoId
+            ? rawVideoId
+            : "local_trk_${trackTitle.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_')}_$albumId";
+        final source = hasValidVideoId
+            ? (rawSource == 'youtube' ? 'youtube' : 'music')
+            : 'apple_import';
+        final coverUrl = hasValidVideoId
+            ? 'https://i.ytimg.com/vi/$rawVideoId/hqdefault.jpg'
+            : '';
+        final audioUrl = hasValidVideoId ? 'yt://$rawVideoId' : '';
+        final ambientColor = hasValidVideoId
+            ? YtUtils.pickAmbientColor(rawVideoId)
+            : '#1A1A1A';
 
         batchArtists.add(Artist(
           id: artistId,
@@ -83,11 +106,11 @@ class LibrarySyncService {
           title: albumName,
           artist: artistName,
           artistId: artistId,
-          coverUrl: '', 
+          coverUrl: coverUrl,
           releaseYear: DateTime.now().year,
-          tracksCount: 1, 
-          genre: 'Imported',
-          ambientColor: '#1A1A1A',
+          tracksCount: 1,
+          genre: hasValidVideoId ? 'Streaming Hi-Fi' : 'Imported',
+          ambientColor: ambientColor,
         ));
 
         batchTracks.add(Track(
@@ -97,28 +120,28 @@ class LibrarySyncService {
           artistId: artistId,
           album: albumName,
           albumId: albumId,
-          coverUrl: '', 
-          audioUrl: '', 
+          coverUrl: coverUrl,
+          audioUrl: audioUrl,
           duration: duration,
-          genre: 'Imported',
-          ambientColor: '#1A1A1A', 
+          genre: hasValidVideoId ? 'Streaming Hi-Fi' : 'Imported',
+          ambientColor: ambientColor,
           isFavorite: true,
-          source: 'apple_import',
+          source: source,
         ));
 
         if (batchTracks.length >= 250 || i == total - 1) {
           onProgress(i + 1, total, "Sauvegarde en base...");
-          
+
           final currentTracks = List<Track>.from(batchTracks);
           final currentAlbums = List<Album>.from(batchAlbums);
           final currentArtists = List<Artist>.from(batchArtists);
-          
+
           batchTracks.clear();
           batchAlbums.clear();
           batchArtists.clear();
 
           await DatabaseService.instance.saveRawImportBatch(currentTracks, currentAlbums, currentArtists);
-          
+
           // Libère le thread principal et SQLite pour que l'UI reste parfaitement fluide
           await Future.delayed(const Duration(milliseconds: 50));
         }

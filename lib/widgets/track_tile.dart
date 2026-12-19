@@ -5,15 +5,14 @@ import '../models/track.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
-import 'audio_quality_badge.dart';
 import 'track_actions_modal.dart';
+import 'track_metadata_badges.dart';
 
 /// Reusable unified track item component used across all views of AudioPulse
 class TrackTile extends StatelessWidget {
   final Track track;
   final List<Track>? playlistContext;
   final VoidCallback? onTap;
-  final bool showQualityBadge;
   final bool showDownloadButton;
   final Widget? trailing;
 
@@ -22,17 +21,9 @@ class TrackTile extends StatelessWidget {
     required this.track,
     this.playlistContext,
     this.onTap,
-    this.showQualityBadge = false,
     this.showDownloadButton = true,
     this.trailing,
   });
-
-  String _formatDuration(int seconds) {
-    if (seconds <= 0) return '0:00';
-    final mins = seconds ~/ 60;
-    final remSecs = seconds % 60;
-    return '$mins:${remSecs.toString().padLeft(2, '0')}';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +31,7 @@ class TrackTile extends StatelessWidget {
       (a) => a.currentTrack?.id == track.id ? a.currentTrack : null,
     );
     final localTrack = context.select<AudioProvider, Track?>(
-      (a) => a.allTracks.where((t) => t.id == track.id).firstOrNull,
+      (a) => a.libraryController.trackById(track.id),
     );
     final baseTrack = currentTrack ?? localTrack ?? track;
     final measuredBitrate = baseTrack.bitrate > 0
@@ -52,12 +43,9 @@ class TrackTile extends StatelessWidget {
         ? baseTrack
         : baseTrack.copyWith(bitrate: measuredBitrate);
 
-    final isCurrent = context.select<AudioProvider, bool>((a) => a.currentTrack?.id == effectiveTrack.id);
-    final isDownloaded = context.select<AudioProvider, bool>((a) {
-      final local = a.allTracks.where((t) => t.id == effectiveTrack.id).firstOrNull;
-      return (local?.isDownloaded ?? effectiveTrack.isDownloaded) &&
-          (local?.localFilePath != null || effectiveTrack.localFilePath != null);
-    });
+    final isCurrent = currentTrack != null;
+    final isDownloaded = (localTrack?.isDownloaded ?? effectiveTrack.isDownloaded) &&
+        (localTrack?.localFilePath != null || effectiveTrack.localFilePath != null);
     final downloadProg = context.select<AudioProvider, double?>((a) => a.downloadProgress[effectiveTrack.id]);
     final isLoadingThisTrack = context.select<AudioProvider, bool>((a) => a.loadingTrackId == effectiveTrack.id);
     final ambientColor = AppTheme.parseHexColor(effectiveTrack.ambientColor);
@@ -86,7 +74,7 @@ class TrackTile extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
-          color: isCurrent ? const Color(0x26EC4899) : const Color(0x800E121B),
+          color: isCurrent ? const Color(0x26EC4899) : AppTheme.surfaceCard,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: isCurrent
@@ -123,57 +111,7 @@ class TrackTile extends StatelessWidget {
                   const SizedBox(height: 2),
                   Row(
                     children: [
-                      // Badge 1x1 : Source (Music vs YouTube)
-                      Container(
-                        margin: const EdgeInsets.only(right: 5),
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                        decoration: BoxDecoration(
-                          color: effectiveTrack.source == 'music'
-                              ? const Color(0x3306B6D4) // Cyan tint for YouTube Music
-                              : const Color(0x33EF4444), // Red tint for YouTube
-                          borderRadius: BorderRadius.circular(3),
-                          border: Border.all(
-                            color: effectiveTrack.source == 'music'
-                                ? const Color(0x4D06B6D4)
-                                : const Color(0x4DEF4444),
-                            width: 0.5,
-                          ),
-                        ),
-                        child: Text(
-                          effectiveTrack.source == 'music' ? 'M' : 'YT',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                            color: effectiveTrack.source == 'music'
-                                ? const Color(0xFF22D3EE)
-                                : const Color(0xFFF87171),
-                            height: 1.0,
-                          ),
-                        ),
-                      ),
-                      // Badge 1x1 : Explicit (E)
-                      if (effectiveTrack.isExplicit) ...[
-                        Container(
-                          margin: const EdgeInsets.only(right: 5),
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.18),
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                          child: const Text(
-                            'E',
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w900,
-                              color: Colors.white70,
-                              height: 1.0,
-                            ),
-                          ),
-                        ),
-                      ],
-                      // Badge Qualité Audio Réelle (ECO / HQ / HI-FI uniquement si mesuré)
-                      if (effectiveTrack.bitrate > 0)
-                        AudioQualityBadge(bitrate: effectiveTrack.bitrate),
+                      TrackBadgesRow(track: effectiveTrack),
                       Expanded(
                         child: Text(
                           effectiveTrack.artist,
@@ -240,7 +178,7 @@ class TrackTile extends StatelessWidget {
                     ),
                   ),
               Text(
-                _formatDuration(effectiveTrack.duration),
+                AppTheme.formatDuration(effectiveTrack.duration),
                 style: const TextStyle(
                   fontSize: 11,
                   color: AppTheme.textMuted,

@@ -42,20 +42,12 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 60 * 1024 * 1024; // 60 Mo max
   PaintingBinding.instance.imageCache.maximumSize = 100; // 100 images max
 
-  // Orientation adaptative (compatible grands écrans / pliables Android 16)
-  await SystemChrome.setPreferredOrientations([
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-    DeviceOrientation.landscapeLeft,
-    DeviceOrientation.landscapeRight,
-  ]);
-
-  // JustAudioBackground / AudioService is only supported on Android and iOS.
-  // On macOS/Desktop it corrupts the AudioPlayer state even when the exception is caught.
+  // Parallélisation du démarrage à froid : préférences, orientation portrait et audio mobile
   final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   final playerService = AudioPlayerService();
 
-  if (isMobile) {
+  Future<void> initMobileAudio() async {
+    if (!isMobile) return;
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
@@ -70,16 +62,29 @@ Future<void> main() async {
     }
   }
 
+  final prefsFuture = SharedPreferences.getInstance();
+  await Future.wait<Object?>([
+    prefsFuture,
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+    ]),
+    initMobileAudio(),
+  ]);
+  final hasSeenOnboarding = (await prefsFuture).getBool('has_seen_onboarding') ?? false;
+
   runApp(
     ChangeNotifierProvider(
       create: (_) => AudioProvider(playerService),
-      child: const AudioPulseApp(),
+      child: AudioPulseApp(initialHasSeenOnboarding: hasSeenOnboarding),
     ),
   );
 }
 
 class AudioPulseApp extends StatelessWidget {
-  const AudioPulseApp({super.key});
+  final bool? initialHasSeenOnboarding;
+
+  const AudioPulseApp({super.key, this.initialHasSeenOnboarding});
 
   @override
   Widget build(BuildContext context) {
@@ -87,27 +92,41 @@ class AudioPulseApp extends StatelessWidget {
       title: 'Audio Pulse',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
-      home: const MainLayout(),
+      home: MainLayout(initialHasSeenOnboarding: initialHasSeenOnboarding),
     );
   }
 }
 
 class MainLayout extends StatefulWidget {
-  const MainLayout({super.key});
+  final bool? initialHasSeenOnboarding;
+
+  const MainLayout({super.key, this.initialHasSeenOnboarding});
 
   @override
   State<MainLayout> createState() => _MainLayoutState();
 }
 
 class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
-  bool _showOnboarding = false;
-  bool _isLoading = true;
+  late bool _showOnboarding;
+  late bool _isLoading;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _checkOnboarding();
+    final initial = widget.initialHasSeenOnboarding;
+    if (initial != null) {
+      _showOnboarding = !initial;
+      _isLoading = false;
+      if (initial) {
+        _requestNotificationPermissionPostFrame();
+        _checkForUpdatesPostFrame();
+      }
+    } else {
+      _showOnboarding = false;
+      _isLoading = true;
+      _checkOnboarding();
+    }
   }
 
   Future<void> _checkOnboarding() async {
@@ -182,6 +201,25 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _finishOnboarding({bool openAppleMusic = false, bool openCsv = false}) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('has_seen_onboarding', true);
+    if (!mounted) return;
+    setState(() => _showOnboarding = false);
+    _requestNotificationPermissionPostFrame();
+    _checkForUpdatesPostFrame();
+    if (openAppleMusic || openCsv) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (openCsv) {
+          AppleMusicImportWizard.showCsv(context);
+        } else {
+          AppleMusicImportWizard.show(context);
+        }
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
@@ -190,22 +228,8 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
     
     if (_showOnboarding) {
       return OnboardingView(
-        onComplete: (bool triggerImport) async {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setBool('has_seen_onboarding', true);
-          if (!mounted) return;
-          setState(() => _showOnboarding = false);
-          _requestNotificationPermissionPostFrame();
-          _checkForUpdatesPostFrame();
-
-          if (triggerImport) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) {
-                AppleMusicImportWizard.show(context);
-              }
-            });
-          }
-        },
+        onComplete: (bool triggerImport) => _finishOnboarding(openAppleMusic: triggerImport),
+        onCompleteWithCsv: () => _finishOnboarding(openCsv: true),
       );
     }
 

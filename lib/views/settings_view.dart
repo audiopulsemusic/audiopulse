@@ -5,6 +5,7 @@ import '../providers/audio_provider.dart';
 import '../services/app_update_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/update_available_dialog.dart';
+import '../widgets/view_hero_banner.dart';
 
 class SettingsView extends StatelessWidget {
   const SettingsView({super.key});
@@ -13,93 +14,33 @@ class SettingsView extends StatelessWidget {
   Widget build(BuildContext context) {
     final autoPlayNext = context.select<AudioProvider, bool>((a) => a.autoPlayNext);
     final autoDownload = context.select<AudioProvider, bool>((a) => a.autoDownload);
+    final hasTrack = context.select<AudioProvider, bool>((a) => a.currentTrack != null);
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.only(top: 16, bottom: 120),
+      padding: EdgeInsets.only(
+        top: 16,
+        bottom: AppTheme.bottomDockClearance(context, hasTrack: hasTrack),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Banner Section
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [
-                  Color(0x33EC4899),
-                  Color(0x1FF43F5E),
-                  Color(0x150A0D14),
-                ],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+          const ViewHeroBanner(
+            tagIcon: LucideIcons.sliders_horizontal,
+            tagLabel: 'CONFIGURATION & SYSTÈME',
+            title: 'Paramètres & Stockage',
+            subtitle: 'Personnalisez la lecture, le téléchargement automatique et le cache.',
+            accentColor: AppTheme.primaryPink,
+            secondaryColor: Color(0xFFF43F5E),
+            tagTextColor: Color(0xFFF472B6),
+            trailing: Text(
+              'v${AppUpdateService.currentVersion}',
+              style: TextStyle(
+                fontSize: 10,
+                color: AppTheme.textSecondary,
+                fontWeight: FontWeight.bold,
               ),
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: const Color(0x33EC4899)),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x11EC4899),
-                  blurRadius: 20,
-                  offset: Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: const Color(0x33EC4899),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: const Color(0x4DEC4899)),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.sliders_horizontal, size: 11, color: Color(0xFFF472B6)),
-                          SizedBox(width: 5),
-                          Text(
-                            'CONFIGURATION & SYSTÈME',
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFFF472B6),
-                              letterSpacing: 1.1,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Text(
-                      'v${AppUpdateService.currentVersion}',
-                      style: TextStyle(fontSize: 10, color: AppTheme.textSecondary, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Paramètres & Stockage',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Personnalisez la lecture, le téléchargement automatique et le cache.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.textSecondary,
-                    height: 1.3,
-                  ),
-                ),
-              ],
             ),
           ),
 
@@ -434,7 +375,6 @@ class SettingsView extends StatelessWidget {
   }
 
   Future<void> _checkUpdateManually(BuildContext context) async {
-    final messenger = ScaffoldMessenger.of(context);
     final update = await AppUpdateService.instance.checkForUpdate(force: true);
     if (!context.mounted) return;
     if (update != null) {
@@ -445,17 +385,16 @@ class SettingsView extends StatelessWidget {
       );
       return;
     }
-    messenger.showSnackBar(
-      const SnackBar(
-        content: Text('Audio Pulse v${AppUpdateService.currentVersion} est à jour.'),
-      ),
+    AppTheme.showToast(
+      context,
+      'Audio Pulse v${AppUpdateService.currentVersion} est à jour.',
     );
   }
 
   void _showPrivacyPolicySheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: const Color(0xFF0F172A),
+      backgroundColor: AppTheme.surfaceSheet,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -580,7 +519,7 @@ class SettingsView extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        backgroundColor: const Color(0xFF0F172A),
+        backgroundColor: AppTheme.surfaceElevated,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
           side: const BorderSide(color: Color(0x22FFFFFF)),
@@ -609,14 +548,9 @@ class SettingsView extends StatelessWidget {
               Navigator.of(ctx).pop();
               await context.read<AudioProvider>().clearTracksAndCache();
               if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: const Text('Données et cache de l\'application vidés'),
-                    backgroundColor: const Color(0xFF1E293B),
-                    behavior: SnackBarBehavior.floating,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    duration: const Duration(seconds: 2),
-                  ),
+                AppTheme.showToast(
+                  context,
+                  'Données et cache de l\'application vidés',
                 );
               }
             },
@@ -649,9 +583,9 @@ class SettingsView extends StatelessWidget {
   Widget _buildSettingsCard({required List<Widget> children}) {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF14141A),
+        color: AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0x1AFFFFFF)),
+        border: Border.all(color: AppTheme.borderLight),
         boxShadow: const [
           BoxShadow(
             color: Color(0x33000000),

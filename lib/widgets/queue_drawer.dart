@@ -281,7 +281,6 @@ class QueueDrawer extends StatelessWidget {
                                         child: TrackTile(
                                           track: track,
                                           playlistContext: queue,
-                                          showQualityBadge: false,
                                           showDownloadButton: false,
                                           trailing: Row(
                                             mainAxisSize: MainAxisSize.min,

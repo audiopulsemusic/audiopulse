@@ -148,10 +148,13 @@ class YtStreamResolver {
   final YtInnertubeClient _ytClient;
   final BrowserHttpClient _browserClient;
 
-  // Stream URL cache (with expiration to avoid serving expired signed URLs)
+  // Stream URL & StreamInfo cache (with expiration to avoid serving expired signed URLs)
   final Map<String, String> _resolvedStreamUrls = {};
   final Map<String, DateTime> _resolvedStreamTimes = {};
   final Map<String, Future<String?>> _resolvedInFlight = {};
+  final Map<String, ({YtStreamInfo info, DateTime cachedAt})> _streamInfoCache = {};
+  final Map<String, Future<YtStreamInfo?>> _streamInfoInFlight = {};
+  Future<Directory?>? _downloadsDirFuture;
   static const Duration _streamUrlTtl = Duration(minutes: 30);
   static const int _streamUrlCacheMax = 200;
 
@@ -313,6 +316,8 @@ class YtStreamResolver {
     _resolvedStreamUrls.clear();
     _resolvedStreamTimes.clear();
     _resolvedInFlight.clear();
+    _streamInfoCache.clear();
+    _streamInfoInFlight.clear();
   }
 
   /// Returns true only for HTTPS URLs whose host is not a local/private/internal
@@ -323,6 +328,12 @@ class YtStreamResolver {
 
   /// Résout l'identifiant YouTube d'un morceau
   Future<String?> resolveVideoId(Track track) async {
+    // Les morceaux ghost doivent être résolus strictement sur
+    // "artiste" "morceau" "album", jamais par repli vidéo sans album.
+    if (track.source == 'apple_import') {
+      return null;
+    }
+
     final rawUrl = track.audioUrl.trim();
 
     if (rawUrl.startsWith('yt://')) {
@@ -415,12 +426,37 @@ class YtStreamResolver {
   }
 
   /// Récupère le meilleur flux audio YouTube compatible AVPlayer Apple & Android (M4A/MP4/AAC en priorité)
+  /// avec cache mémoire TTL et déduplication des requêtes en vol.
   Future<YtStreamInfo?> getAudioStreamInfo(String videoId) async {
     if (!RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(videoId)) {
       if (kDebugMode) debugPrint('[StreamResolver] Identifiant vidéo invalide: "$videoId"');
       return null;
     }
 
+    final cached = _streamInfoCache[videoId];
+    if (cached != null && DateTime.now().difference(cached.cachedAt) < _streamUrlTtl) {
+      return cached.info;
+    }
+
+    final inFlight = _streamInfoInFlight[videoId];
+    if (inFlight != null) {
+      try {
+        return await inFlight;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final future = _fetchAudioStreamInfoUncached(videoId);
+    _streamInfoInFlight[videoId] = future;
+    try {
+      return await future;
+    } finally {
+      _streamInfoInFlight.remove(videoId);
+    }
+  }
+
+  Future<YtStreamInfo?> _fetchAudioStreamInfoUncached(String videoId) async {
     try {
       final manifest = await _ytClient
           .getStreamManifest(videoId)
@@ -429,6 +465,10 @@ class YtStreamResolver {
       final selected = _selectPlatformAudioStream(manifest, safeMode: false) ??
           _selectPlatformAudioStream(manifest, safeMode: true);
       if (selected != null) {
+        if (_streamInfoCache.length >= _streamUrlCacheMax) {
+          _streamInfoCache.remove(_streamInfoCache.keys.first);
+        }
+        _streamInfoCache[videoId] = (info: selected, cachedAt: DateTime.now());
         if (kDebugMode) {
           debugPrint('[StreamResolver] 🎵 Flux sélectionné (${selected.clientId}): ${extractTrueAudioBitrateKbps(selected)} kbps audio | Tag: ${selected.tag}');
         }
@@ -491,12 +531,23 @@ class YtStreamResolver {
     _resolvedStreamTimes[videoId] = now;
   }
 
+  Future<Directory?> _getDownloadsDirectory() {
+    return _downloadsDirFuture ??= () async {
+      try {
+        final supportDir = await getApplicationSupportDirectory();
+        return Directory(p.join(supportDir.path, 'downloads'));
+      } catch (_) {
+        _downloadsDirFuture = null;
+        return null;
+      }
+    }();
+  }
+
   /// Checks if an audio file for this track already exists on disk in the downloads directory
   Future<String?> findExistingDownloadedFile(Track track, {String? videoId}) async {
     try {
-      final supportDir = await getApplicationSupportDirectory();
-      final targetDir = Directory(p.join(supportDir.path, 'downloads'));
-      if (!await targetDir.exists()) return null;
+      final targetDir = await _getDownloadsDirectory();
+      if (targetDir == null || !await targetDir.exists()) return null;
 
       final safeArtist = boundedNamePart(track.artist);
       final safeTitle = boundedNamePart(track.title);
@@ -566,11 +617,13 @@ class YtStreamResolver {
     // 3. Résolution YouTube
     final videoId = await resolveVideoId(track);
     if (videoId != null && videoId.isNotEmpty) {
-      final localWithId = await findExistingDownloadedFile(track, videoId: videoId);
-      if (localWithId != null) {
-        if (kDebugMode) debugPrint('[StreamResolver] ⚡ Fichier local trouvé avec videoId: $localWithId');
-        if (track.bitrate > 0) onBitrateResolved?.call(track.bitrate);
-        return AudioSource.file(localWithId, tag: tag);
+      if (videoId != track.id) {
+        final localWithId = await findExistingDownloadedFile(track, videoId: videoId);
+        if (localWithId != null) {
+          if (kDebugMode) debugPrint('[StreamResolver] ⚡ Fichier local trouvé avec videoId: $localWithId');
+          if (track.bitrate > 0) onBitrateResolved?.call(track.bitrate);
+          return AudioSource.file(localWithId, tag: tag);
+        }
       }
 
       final source = await _resolveStreamForVideoId(
@@ -645,40 +698,17 @@ class YtStreamResolver {
         );
       }
 
-      bool isPlayable = true;
-      try {
-        final probeOffset = math.min(512 * 1024, streamInfo.totalBytes ~/ 2);
-        final probeReq = http.Request('GET', streamInfo.url)
-          ..followRedirects = true
-          ..headers['Range'] = 'bytes=$probeOffset-${probeOffset + 1000}'
-          ..headers['User-Agent'] = BrowserHttpClient.userAgentFor(streamInfo.url)
-          ..headers['Accept'] = '*/*';
-        final probeRes = await _browserClient.send(probeReq).timeout(const Duration(seconds: 15));
-        if (probeRes.statusCode != 200 && probeRes.statusCode != 206) {
-          isPlayable = false;
-        }
-        await probeRes.stream.drain<void>().catchError((_) {});
-      } catch (_) {
-        isPlayable = false;
+      // La sonde 1 Mio effectuée dans YtInnertubeClient.getStreamManifest valide déjà
+      // l'accessibilité CDN du flux : inutile d'enchaîner une seconde sonde bloquante ici.
+      final bitrateKbps = extractTrueAudioBitrateKbps(streamInfo);
+      if (bitrateKbps > 0) {
+        onBitrateResolved?.call(bitrateKbps);
       }
-
-      if (isPlayable) {
-        final bitrateKbps = extractTrueAudioBitrateKbps(streamInfo);
-        if (bitrateKbps > 0) {
-          onBitrateResolved?.call(bitrateKbps);
-        }
-        return YouTubeAudioSource(
-          streamInfo: streamInfo,
-          httpClient: _browserClient,
-          tag: tag,
-        );
-      } else {
-        _resolvedStreamUrls.remove(videoId);
-        _resolvedStreamTimes.remove(videoId);
-        if (kDebugMode) {
-          debugPrint('[StreamResolver] Flux YouTube natif inaccessible ou 403 sur probe pour $videoId.');
-        }
-      }
+      return YouTubeAudioSource(
+        streamInfo: streamInfo,
+        httpClient: _browserClient,
+        tag: tag,
+      );
     }
 
     return null;

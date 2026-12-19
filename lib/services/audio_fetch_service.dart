@@ -74,6 +74,7 @@ class AudioFetchService {
   }
 
   void dispose() {
+    _searchService.dispose();
     _client.close();
     _browserClient.close();
   }

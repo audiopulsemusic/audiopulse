@@ -11,6 +11,7 @@ import '../theme/app_theme.dart';
 import 'album_playlist_stage.dart';
 import 'app_network_image.dart';
 import 'audio_quality_badge.dart';
+import 'track_metadata_badges.dart';
 
 /// Modal contextuel pour les morceaux de musique (appui long tactile / clic droit bureau)
 class TrackActionsModal {
@@ -63,7 +64,7 @@ class TrackActionsModal {
     final action = await showMenu<String>(
       context: context,
       position: rect,
-      color: const Color(0xFF131826),
+      color: AppTheme.surfaceElevated,
       elevation: 12,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
@@ -98,14 +99,21 @@ class TrackActionsModal {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    Text(
-                      track.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: AppTheme.textMuted,
-                      ),
+                    Row(
+                      children: [
+                        TrackBadgesRow(track: track),
+                        Expanded(
+                          child: Text(
+                            track.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -131,11 +139,11 @@ class TrackActionsModal {
           iconColor: const Color(0xFF22D3EE),
         ),
 
-        // 3. Télécharger ou Supprimer du stockage local
+        // 3. Télécharger ou Supprimer la musique (liste + local)
         _buildPopupItem(
-          value: 'toggle_download',
+          value: isDownloaded ? 'delete_track' : 'toggle_download',
           icon: isDownloaded ? LucideIcons.trash_2 : LucideIcons.download,
-          label: isDownloaded ? 'Supprimer du stockage local' : 'Télécharger (Studio)',
+          label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
           iconColor: isDownloaded ? const Color(0xFFF87171) : AppTheme.accentEmerald,
         ),
 
@@ -203,7 +211,7 @@ class TrackActionsModal {
   static Future<void> _showMobileBottomSheet(BuildContext context, Track track) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF0F172A),
+      backgroundColor: AppTheme.surfaceSheet,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -263,36 +271,7 @@ class TrackActionsModal {
                           const SizedBox(height: 4),
                           Row(
                             children: [
-                              // Badge M ou YT
-                              Container(
-                                margin: const EdgeInsets.only(right: 6),
-                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                                decoration: BoxDecoration(
-                                  color: track.source == 'music'
-                                      ? const Color(0x3306B6D4)
-                                      : const Color(0x33EF4444),
-                                  borderRadius: BorderRadius.circular(3),
-                                  border: Border.all(
-                                    color: track.source == 'music'
-                                        ? const Color(0x4D06B6D4)
-                                        : const Color(0x4DEF4444),
-                                    width: 0.5,
-                                  ),
-                                ),
-                                child: Text(
-                                  track.source == 'music' ? 'M' : 'YT',
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w900,
-                                    color: track.source == 'music'
-                                        ? const Color(0xFF22D3EE)
-                                        : const Color(0xFFF87171),
-                                  ),
-                                ),
-                              ),
-                              // Badge Qualité Audio si mesuré (ECO / HQ / HI-FI)
-                              if (track.bitrate > 0)
-                                AudioQualityBadge(bitrate: track.bitrate),
+                              TrackBadgesRow(track: track),
                               Expanded(
                                 child: Text(
                                   track.artist,
@@ -342,18 +321,23 @@ class TrackActionsModal {
                   },
                 ),
 
-                // 3. Télécharger ou Supprimer
+                // 3. Télécharger ou Supprimer la musique (liste + local)
                 _buildActionTile(
                   context: modalContext,
                   icon: isDownloaded ? LucideIcons.trash_2 : LucideIcons.download,
-                  label: isDownloaded ? 'Supprimer du stockage local' : 'Télécharger (Studio)',
+                  label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
                   subtitle: isDownloaded
-                      ? 'Supprimer les données hors-ligne de cet appareil'
+                      ? 'Supprimer de la liste et du stockage local'
                       : 'Audio haute fidélité pour une écoute sans connexion',
                   iconColor: isDownloaded ? const Color(0xFFF87171) : AppTheme.accentEmerald,
                   onTap: () {
                     Navigator.of(modalContext).pop();
-                    _handleAction(context, 'toggle_download', track, isDownloaded);
+                    _handleAction(
+                      context,
+                      isDownloaded ? 'delete_track' : 'toggle_download',
+                      track,
+                      isDownloaded,
+                    );
                   },
                 ),
 
@@ -484,6 +468,11 @@ class TrackActionsModal {
         _showToast(context, 'Ajouté à la file d\'attente : "${track.title}"');
         break;
 
+      case 'delete_track':
+        audio.deleteTrack(track.id, track);
+        _showToast(context, 'Suppression de "${track.title}" (liste et stockage local)...');
+        break;
+
       case 'toggle_download':
         audio.toggleDownload(track.id, track);
         _showToast(
@@ -524,9 +513,7 @@ class TrackActionsModal {
 
   /// Boîte de dialogue présentant les détails techniques et la qualité audio du morceau
   static void _showTrackInfoDialog(BuildContext context, Track track) {
-    final mins = track.duration ~/ 60;
-    final secs = track.duration % 60;
-    final durationStr = '$mins:${secs.toString().padLeft(2, '0')}';
+    final durationStr = AppTheme.formatDuration(track.duration);
     final isApple = !kIsWeb && (Platform.isMacOS || Platform.isIOS);
     final tier = track.qualityTier;
     final tierColors = AudioQualityBadge.colorsForTier(tier);
@@ -536,7 +523,7 @@ class TrackActionsModal {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          backgroundColor: const Color(0xFF131826),
+          backgroundColor: AppTheme.surfaceElevated,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
             side: const BorderSide(color: Color(0x26FFFFFF)),
@@ -647,16 +634,7 @@ class TrackActionsModal {
   }
 
   static void _showToast(BuildContext context, String message) {
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message, style: const TextStyle(fontSize: 12, color: Colors.white)),
-        backgroundColor: const Color(0xFF1E293B),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+    AppTheme.showToast(context, message);
   }
 }
 

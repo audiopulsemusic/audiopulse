@@ -471,17 +471,19 @@ class DatabaseService {
   }
 
   /// Searches tracks stored in the local SQLite database matching title, artist, or album.
-  /// Prioritizes downloaded tracks first, then favorites.
+  /// Queries SQLite directly with parameterized LIKE to avoid scanning every audio/cover file on disk.
+  /// Prioritizes downloaded tracks first, then favorites, then prefix matches.
   Future<List<Track>> searchLocalTracks(String query, {int limit = 10}) async {
     final clean = query.trim().toLowerCase();
-    if (clean.isEmpty) return [];
-    final all = await getAllTracks();
-    final matches = all.where((t) {
-      final title = t.title.toLowerCase();
-      final artist = t.artist.toLowerCase();
-      final album = t.album.toLowerCase();
-      return title.contains(clean) || artist.contains(clean) || album.contains(clean);
-    }).toList();
+    if (clean.isEmpty || limit <= 0) return [];
+    final db = await database;
+    final pattern = '%$clean%';
+    final maps = await db.query(
+      'tracks',
+      where: 'LOWER(title) LIKE ? OR LOWER(artist) LIKE ? OR LOWER(album) LIKE ?',
+      whereArgs: [pattern, pattern, pattern],
+    );
+    final matches = maps.map(_mapToTrack).toList();
 
     matches.sort((a, b) {
       if (a.isDownloaded && !b.isDownloaded) return -1;
@@ -619,6 +621,7 @@ class DatabaseService {
 
   Future<void> deleteTrack(String id) async {
     final db = await database;
+    await db.delete('playlist_tracks', where: 'track_id = ?', whereArgs: [id]);
     await db.delete('tracks', where: 'id = ?', whereArgs: [id]);
   }
 
@@ -874,6 +877,8 @@ class DatabaseService {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)
         ON CONFLICT(id) DO UPDATE SET
           title = excluded.title,
+          coverUrl = CASE WHEN tracks.coverUrl = '' THEN excluded.coverUrl ELSE tracks.coverUrl END,
+          audioUrl = CASE WHEN tracks.audioUrl = '' THEN excluded.audioUrl ELSE tracks.audioUrl END,
           source = excluded.source,
           isFavorite = 1
       ''', [track.id, track.title, track.artist, track.artistId, track.album, track.albumId, track.duration, track.coverUrl, track.audioUrl, track.genre, track.ambientColor, track.releaseYear, track.isExplicit ? 1 : 0, track.source, track.bitrate, track.artistAvatarUrl, now]);

@@ -15,6 +15,7 @@ import '../widgets/album_playlist_stage.dart';
 import 'search/search_skeletons.dart';
 import 'search/artist_group_widgets.dart';
 import '../widgets/track_tile.dart';
+import '../widgets/view_hero_banner.dart';
 
 class SearchView extends StatefulWidget {
   const SearchView({super.key});
@@ -580,108 +581,35 @@ class _SearchViewState extends State<SearchView> {
 
   @override
   Widget build(BuildContext context) {
+    final hasTrack = context.select<AudioProvider, bool>(
+      (a) => a.currentTrack != null,
+    );
+
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: const EdgeInsets.only(top: 14, bottom: 150),
+      padding: EdgeInsets.only(
+        top: 14,
+        bottom: AppTheme.bottomDockClearance(context, hasTrack: hasTrack),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Banner Section
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [
-                  Color(0x3306B6D4),
-                  Color(0x1F3B82F6),
-                  Color(0x150A0D14),
-                ],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+          const ViewHeroBanner(
+            tagIcon: LucideIcons.search,
+            tagLabel: 'MOTEUR DE RECHERCHE UNIFIÉ',
+            title: 'Recherche Musicale',
+            subtitle: 'Explorez des millions de morceaux, discographies complètes et artistes.',
+            accentColor: AppTheme.accentCyan,
+            secondaryColor: AppTheme.accentBlue,
+            tagTextColor: Color(0xFF22D3EE),
+            trailing: Text(
+              'En ligne & Stream',
+              style: TextStyle(
+                fontSize: 10,
+                color: AppTheme.textSecondary,
+                fontWeight: FontWeight.bold,
               ),
-              borderRadius: BorderRadius.circular(22),
-              border: Border.all(color: const Color(0x3306B6D4)),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x1106B6D4),
-                  blurRadius: 20,
-                  offset: Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0x3306B6D4),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: const Color(0x4D06B6D4)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(LucideIcons.search, size: 11, color: Color(0xFF22D3EE)),
-                            SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                'MOTEUR DE RECHERCHE UNIFIÉ',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w800,
-                                  color: Color(0xFF22D3EE),
-                                  letterSpacing: 1.1,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'En ligne & Stream',
-                      style: TextStyle(fontSize: 10, color: AppTheme.textSecondary, fontWeight: FontWeight.bold),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        'Recherche Musicale',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                          letterSpacing: -0.5,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Explorez des millions de morceaux, discographies complètes et artistes.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: AppTheme.textSecondary,
-                    height: 1.3,
-                  ),
-                ),
-              ],
             ),
           ),
 
@@ -690,9 +618,9 @@ class _SearchViewState extends State<SearchView> {
           // Search Input Bar (Validation via Clavier)
           Container(
             decoration: BoxDecoration(
-              color: const Color(0xCC0E121B),
+              color: AppTheme.surfaceInput,
               borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0x33FFFFFF)),
+              border: Border.all(color: AppTheme.borderMedium),
             ),
             child: Row(
               children: [
@@ -942,7 +870,7 @@ class _SearchViewState extends State<SearchView> {
                   width: 220,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: isSelected ? const Color(0x28EC4899) : const Color(0xFF131826),
+                    color: isSelected ? const Color(0x28EC4899) : AppTheme.surfaceElevated,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
                       color: isSelected ? AppTheme.primaryPink : Colors.white.withValues(alpha: 0.08),
@@ -1068,7 +996,7 @@ class _SearchViewState extends State<SearchView> {
       margin: const EdgeInsets.only(top: 24),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: const Color(0xFF131826),
+        color: AppTheme.surfaceElevated,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
       ),
@@ -1108,7 +1036,6 @@ class _SearchViewState extends State<SearchView> {
               return TrackTile(
                 track: track,
                 playlistContext: ytTracks,
-                showQualityBadge: false,
                 showDownloadButton: true,
               );
             },

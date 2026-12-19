@@ -36,6 +36,7 @@ class LocalArtworkService {
   final Map<String, Future<String?>> _inFlight = {};
   Directory? _resolvedCoversDir;
   Future<void>? _initFuture;
+  bool _isIndexLoaded = false;
 
   /// Normalizes remote artwork URLs to clean square HD variants where supported.
   static String normalizeArtworkUrl(String rawUrl) {
@@ -184,7 +185,9 @@ class LocalArtworkService {
           _hashToLocalPath[hash] = entity.path;
         }
       }
-    } catch (_) {}
+    } catch (_) {} finally {
+      _isIndexLoaded = true;
+    }
   }
 
   static String? _extractHashFromFilename(String filename) {
@@ -217,6 +220,12 @@ class LocalArtworkService {
       _hashToLocalPath.remove(hash);
     }
 
+    // Une fois l'index mémoire chargé (hors dossier explicite de test), un miss
+    // sur une URL distante répond en O(1) sans aucun syscall disque au scroll.
+    if (_isIndexLoaded && _explicitCoversDir == null) {
+      return null;
+    }
+
     final dir = _explicitCoversDir ?? _resolvedCoversDir;
     if (dir != null) {
       final tag = isYoutubeLetterboxed(normalized) ? 'yt43_' : '';
@@ -242,7 +251,8 @@ class LocalArtworkService {
     if (!cleanPath.startsWith('/')) return null;
     try {
       final file = File(cleanPath);
-      if (file.existsSync() && file.lengthSync() > 0) {
+      final stat = file.statSync();
+      if (stat.type == FileSystemEntityType.file && stat.size > 0) {
         return file;
       }
     } catch (_) {}
@@ -418,9 +428,14 @@ class LocalArtworkService {
     }
   }
 
+  /// Exposed for unit tests to confirm in-memory index readiness.
+  @visibleForTesting
+  bool get isIndexLoaded => _isIndexLoaded;
+
   /// Removes all cached local artwork files (used when clearing app data).
   Future<void> clearAllCovers() async {
     _hashToLocalPath.clear();
+    _isIndexLoaded = true;
     if (kIsWeb) return;
     final dir = await _getCoversDirectory();
     if (dir == null || !await dir.exists()) return;

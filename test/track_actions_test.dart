@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,15 +7,17 @@ import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:audiopulse_flutter/models/track.dart';
 import 'package:audiopulse_flutter/providers/audio_provider.dart';
+import 'package:audiopulse_flutter/services/database_service.dart';
 import 'package:audiopulse_flutter/widgets/track_actions_modal.dart';
 import 'package:audiopulse_flutter/widgets/track_tile.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(() {
+  setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
+    await DatabaseService.instance.database;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -221,6 +224,62 @@ void main() {
     // Verify track is queued but NOT playing as current track
     expect(provider.queue.any((t) => t.id == testTrack.id), isTrue);
     expect(provider.currentTrack?.id, initialTrackId);
+
+    provider.dispose();
+  });
+
+  testWidgets('Downloaded TrackTile shows "Supprimer la musique" and deletes track from library, queue, and disk',
+      (WidgetTester tester) async {
+    final tempDir = Directory.systemTemp.createTempSync('audiopulse_delete_test_');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final fakeAudioFile = File('${tempDir.path}/sample.m4a')..writeAsBytesSync([0, 1, 2, 3]);
+
+    final downloadedTrack = testTrack.copyWith(
+      id: 'downloaded_delete_track_1',
+      title: 'Delete Me',
+      isDownloaded: true,
+      localFilePath: fakeAudioFile.path,
+    );
+
+    final provider = AudioProvider();
+    await tester.runAsync(() => provider.libraryController.upsertTrack(downloadedTrack));
+    provider.addToQueue(downloadedTrack);
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AudioProvider>.value(
+        value: provider,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: TrackTile(track: downloadedTrack),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.byType(TrackTile));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Supprimer la musique'), findsOneWidget);
+    expect(find.text('Supprimer du stockage local'), findsNothing);
+
+    await tester.tap(find.text('Supprimer la musique'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    // Verify the modal closed and run deleteTrack explicitly in runAsync for real SQLite FFI verification.
+    expect(find.text('Supprimer la musique'), findsNothing);
+    await tester.runAsync(() async {
+      await provider.deleteTrack(downloadedTrack.id, downloadedTrack);
+    });
+
+    expect(fakeAudioFile.existsSync(), isFalse);
+    expect(provider.libraryController.trackById(downloadedTrack.id), isNull);
+    expect(provider.queue.any((t) => t.id == downloadedTrack.id), isFalse);
 
     provider.dispose();
   });

@@ -6,8 +6,13 @@ import '../theme/app_theme.dart';
 
 class OnboardingView extends StatefulWidget {
   final Function(bool) onComplete;
+  final VoidCallback? onCompleteWithCsv;
 
-  const OnboardingView({super.key, required this.onComplete});
+  const OnboardingView({
+    super.key,
+    required this.onComplete,
+    this.onCompleteWithCsv,
+  });
 
   @override
   State<OnboardingView> createState() => _OnboardingViewState();
@@ -93,7 +98,7 @@ class _OnboardingViewState extends State<OnboardingView> {
                   _buildStep(
                     icon: LucideIcons.play,
                     title: "Basé sur YouTube\net Libre",
-                    description: "AudioPulse puise dans le vaste catalogue musical de YouTube de façon libre et open-source. Toute la musique du monde, à portée de main.",
+                    description: "Audio Pulse puise dans le vaste catalogue musical de YouTube de façon libre et open-source. Toute la musique du monde, à portée de main.",
                   ),
                   _buildStep(
                     icon: LucideIcons.shield_check,
@@ -162,6 +167,33 @@ class _OnboardingViewState extends State<OnboardingView> {
                             icon: const Icon(LucideIcons.music, size: 18),
                             label: const Text(
                               "Lancer l'import Apple Music",
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          if (widget.onCompleteWithCsv != null) ...[
+                            const SizedBox(height: 6),
+                            TextButton.icon(
+                              onPressed: widget.onCompleteWithCsv,
+                              icon: const Icon(LucideIcons.file_spreadsheet, size: 15),
+                              label: const Text(
+                                "Ou importer un fichier CSV",
+                                style: TextStyle(fontSize: 13, color: AppTheme.textSecondary),
+                              ),
+                            ),
+                          ],
+                        ] else if (!kIsWeb && widget.onCompleteWithCsv != null) ...[
+                          const SizedBox(height: 12),
+                          OutlinedButton.icon(
+                            onPressed: widget.onCompleteWithCsv,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Color(0x33FFFFFF)),
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                            ),
+                            icon: const Icon(LucideIcons.file_spreadsheet, size: 18),
+                            label: const Text(
+                              "Importer un fichier CSV",
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                             ),
                           ),

@@ -8,6 +8,7 @@ import '../services/local_artwork_service.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
 import 'album_playlist_stage.dart';
+import 'track_metadata_badges.dart';
 
 class FullScreenPlayer extends StatefulWidget {
   const FullScreenPlayer({super.key});
@@ -75,9 +76,15 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
 
   @override
   Widget build(BuildContext context) {
-    final audio = context.watch<AudioProvider>();
-    final track = audio.currentTrack;
-    if (!audio.isFullPlayerOpen || track == null) return const SizedBox.shrink();
+    final audio = context.read<AudioProvider>();
+    final isOpen = context.select<AudioProvider, bool>((a) => a.isFullPlayerOpen);
+    final track = context.select<AudioProvider, Track?>((a) => a.currentTrack);
+    final isPlaying = context.select<AudioProvider, bool>((a) => a.isPlaying);
+    final duration = context.select<AudioProvider, Duration>((a) => a.duration);
+    final isShuffle = context.select<AudioProvider, bool>((a) => a.isShuffle);
+    final repeatMode = context.select<AudioProvider, String>((a) => a.repeatMode);
+
+    if (!isOpen || track == null) return const SizedBox.shrink();
 
     final effectiveCover = track.effectiveCoverUrl;
     final fallbackColor = AppTheme.parseHexColor(track.ambientColor);
@@ -86,11 +93,6 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
 
     final screenWidth = MediaQuery.of(context).size.width;
     final isDesktop = screenWidth >= 860;
-    final durationSeconds = audio.duration.inSeconds > 0 ? audio.duration.inSeconds : 1;
-    final currentSeconds = audio.currentPosition.inSeconds;
-    final progress = _isDraggingScrubber
-        ? _dragProgress
-        : (currentSeconds / durationSeconds).clamp(0.0, 1.0);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -189,7 +191,17 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
             },
             children: [
               // Page 0: Main FullScreen Player Layout
-              _buildMainPlayerStage(context, audio, track, dynamicAccentColor, progress, isDesktop),
+              _buildMainPlayerStage(
+                context,
+                audio,
+                track,
+                dynamicAccentColor,
+                isDesktop,
+                isPlaying: isPlaying,
+                duration: duration,
+                isShuffle: isShuffle,
+                repeatMode: repeatMode,
+              ),
 
               // Page 1: Album Playlist & Tracks List (Unified Component)
               AlbumPlaylistStage(
@@ -218,9 +230,12 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
     AudioProvider audio,
     Track track,
     Color dynamicAccentColor,
-    double progress,
-    bool isDesktop,
-  ) {
+    bool isDesktop, {
+    required bool isPlaying,
+    required Duration duration,
+    required bool isShuffle,
+    required String repeatMode,
+  }) {
     return SafeArea(
       child: Center(
         child: ConstrainedBox(
@@ -300,7 +315,13 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                     child: SingleChildScrollView(
                       physics: const BouncingScrollPhysics(),
                       padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: _buildLargeArtworkAndHeader(track, dynamicAccentColor, audio, progress),
+                      child: _buildLargeArtworkAndHeader(
+                        track,
+                        dynamicAccentColor,
+                        audio,
+                        isPlaying: isPlaying,
+                        duration: duration,
+                      ),
                     ),
                   ),
                 ),
@@ -340,12 +361,12 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                             onPressed: () => audio.toggleShuffle(),
                             tooltip: 'Lecture aléatoire',
                             style: IconButton.styleFrom(
-                              backgroundColor: audio.isShuffle ? dynamicAccentColor.withValues(alpha: 0.25) : Colors.transparent,
+                              backgroundColor: isShuffle ? dynamicAccentColor.withValues(alpha: 0.25) : Colors.transparent,
                             ),
                             icon: Icon(
                               LucideIcons.shuffle,
                               size: 19,
-                              color: audio.isShuffle ? dynamicAccentColor : AppTheme.textSecondary,
+                              color: isShuffle ? dynamicAccentColor : AppTheme.textSecondary,
                             ),
                           ),
 
@@ -385,7 +406,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                                   ),
                                   child: Center(
                                     child: Icon(
-                                      audio.isPlaying ? LucideIcons.pause : LucideIcons.play,
+                                      isPlaying ? LucideIcons.pause : LucideIcons.play,
                                       size: 26,
                                       color: Colors.white,
                                     ),
@@ -413,12 +434,12 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                             onPressed: () => audio.toggleRepeat(),
                             tooltip: 'Mode répétition',
                             style: IconButton.styleFrom(
-                              backgroundColor: audio.repeatMode != 'off' ? dynamicAccentColor.withValues(alpha: 0.25) : Colors.transparent,
+                              backgroundColor: repeatMode != 'off' ? dynamicAccentColor.withValues(alpha: 0.25) : Colors.transparent,
                             ),
                             icon: Icon(
-                              audio.repeatMode == 'one' ? LucideIcons.repeat_1 : LucideIcons.repeat,
+                              repeatMode == 'one' ? LucideIcons.repeat_1 : LucideIcons.repeat,
                               size: 19,
-                              color: audio.repeatMode != 'off' ? dynamicAccentColor : AppTheme.textSecondary,
+                              color: repeatMode != 'off' ? dynamicAccentColor : AppTheme.textSecondary,
                             ),
                           ),
                         ],
@@ -613,42 +634,52 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
   }
 
   // Large Artwork with Circular Progress Scrubber + Time + Aligned Title & Artist
-  Widget _buildLargeArtworkAndHeader(Track track, Color ambientColor, AudioProvider audio, double progress) {
+  Widget _buildLargeArtworkAndHeader(
+    Track track,
+    Color ambientColor,
+    AudioProvider audio, {
+    required bool isPlaying,
+    required Duration duration,
+  }) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final availableWidth = constraints.maxWidth;
         final scrubberSize = availableWidth;
         final artworkInnerSize = scrubberSize - 28;
         final artworkRadius = artworkInnerSize / 2;
-
-        final durationSeconds = audio.duration.inSeconds > 0 ? audio.duration.inSeconds : 1;
-        final currentSeconds = _isDraggingScrubber
-            ? (_dragProgress * durationSeconds).toInt()
-            : audio.currentPosition.inSeconds;
-        final displayPosition = Duration(seconds: currentSeconds);
+        final durationSeconds = duration.inSeconds > 0 ? duration.inSeconds : 1;
 
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // 1. Time display (01:23 | 03:40) réactif en direct pendant le glissement
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              decoration: BoxDecoration(
-                color: const Color(0x1FFFFFFF),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0x22FFFFFF)),
-              ),
-              child: Text(
-                '${_formatTime(displayPosition)} | ${_formatTime(audio.duration)}',
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white,
-                  letterSpacing: 0.8,
-                  fontFamily: 'monospace',
-                ),
-              ),
+            // 1. Time display (01:23 | 03:40) isolé via ValueListenableBuilder
+            ValueListenableBuilder<Duration>(
+              valueListenable: audio.positionNotifier,
+              builder: (context, pos, _) {
+                final currentSeconds = _isDraggingScrubber
+                    ? (_dragProgress * durationSeconds).toInt()
+                    : pos.inSeconds;
+                final displayPosition = Duration(seconds: currentSeconds);
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0x1FFFFFFF),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0x22FFFFFF)),
+                  ),
+                  child: Text(
+                    '${_formatTime(displayPosition)} | ${_formatTime(duration)}',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      letterSpacing: 0.8,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                );
+              },
             ),
 
             const SizedBox(height: 18),
@@ -667,15 +698,23 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    // Circular Scrubber Canvas (Curseur & Piste)
+                    // Circular Scrubber Canvas (isolé via ValueListenableBuilder)
                     Positioned.fill(
-                      child: CustomPaint(
-                        painter: _CircularScrubberPainter(
-                          progress: progress,
-                          activeColor: ambientColor,
-                          trackColor: const Color(0x2EFFFFFF),
-                          strokeWidth: 4.5,
-                        ),
+                      child: ValueListenableBuilder<Duration>(
+                        valueListenable: audio.positionNotifier,
+                        builder: (context, pos, _) {
+                          final progress = _isDraggingScrubber
+                              ? _dragProgress
+                              : (pos.inSeconds / durationSeconds).clamp(0.0, 1.0);
+                          return CustomPaint(
+                            painter: _CircularScrubberPainter(
+                              progress: progress,
+                              activeColor: ambientColor,
+                              trackColor: const Color(0x2EFFFFFF),
+                              strokeWidth: 4.5,
+                            ),
+                          );
+                        },
                       ),
                     ),
 
@@ -726,7 +765,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                               ),
                               // Indicateur discret Play/Pause sur le disque de photo
                               AnimatedOpacity(
-                                opacity: audio.isPlaying ? 0.0 : 1.0,
+                                opacity: isPlaying ? 0.0 : 1.0,
                                 duration: const Duration(milliseconds: 200),
                                 child: Container(
                                   color: Colors.black.withValues(alpha: 0.35),
@@ -790,55 +829,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.start,
                     children: [
-                      // Badge 1x1 : Source (M pour Music / YT pour YouTube)
-                      Container(
-                        margin: const EdgeInsets.only(right: 6),
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                        decoration: BoxDecoration(
-                          color: track.source == 'music'
-                              ? const Color(0x3306B6D4)
-                              : const Color(0x33EF4444),
-                          borderRadius: BorderRadius.circular(3),
-                          border: Border.all(
-                            color: track.source == 'music'
-                                ? const Color(0x4D06B6D4)
-                                : const Color(0x4DEF4444),
-                            width: 0.5,
-                          ),
-                        ),
-                        child: Text(
-                          track.source == 'music' ? 'M' : 'YT',
-                          style: TextStyle(
-                            fontSize: 9,
-                            fontWeight: FontWeight.w900,
-                            color: track.source == 'music'
-                                ? const Color(0xFF22D3EE)
-                                : const Color(0xFFF87171),
-                            height: 1.0,
-                          ),
-                        ),
-                      ),
-                      // Badge 1x1 : Explicite (E)
-                      if (track.isExplicit) ...[
-                        Container(
-                          margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
-                          decoration: BoxDecoration(
-                            color: const Color(0x33EF4444),
-                            borderRadius: BorderRadius.circular(3),
-                            border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
-                          ),
-                          child: const Text(
-                            'E',
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w900,
-                              color: Colors.redAccent,
-                              height: 1.0,
-                            ),
-                          ),
-                        ),
-                      ],
+                      TrackBadgesRow(track: track),
                       Flexible(
                         child: Text(
                           track.artist,

@@ -1,4 +1,3 @@
-import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -6,47 +5,7 @@ import 'package:provider/provider.dart';
 import '../models/track.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
-import 'app_network_image.dart';
-
-class _BottomNavProgressLine extends StatelessWidget {
-  final Color ambientColor;
-  const _BottomNavProgressLine({required this.ambientColor});
-
-  @override
-  Widget build(BuildContext context) {
-    final progress = context.select<AudioProvider, double>((a) {
-      final dur = a.duration.inSeconds > 0 ? a.duration.inSeconds : 1;
-      final cur = a.currentPosition.inSeconds;
-      return (cur / dur).clamp(0.0, 1.0);
-    });
-
-    return Container(
-      height: 2.5,
-      width: double.infinity,
-      color: const Color(0x1AFFFFFF),
-      alignment: Alignment.centerLeft,
-      child: FractionallySizedBox(
-        widthFactor: progress,
-        child: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [
-                AppTheme.primaryPink,
-                ambientColor,
-              ],
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: ambientColor.withValues(alpha: 0.8),
-                blurRadius: 4,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
+import 'mini_player.dart';
 
 class BottomNavBar extends StatelessWidget {
   const BottomNavBar({super.key});
@@ -55,15 +14,13 @@ class BottomNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final track = context.select<AudioProvider, Track?>((a) => a.currentTrack);
     final hasTrack = track != null;
-    final isPlaying = context.select<AudioProvider, bool>((a) => a.isPlaying);
     final activeView = context.select<AudioProvider, String>((a) => a.activeView);
     final ambientColor = hasTrack ? AppTheme.parseHexColor(track.ambientColor) : AppTheme.primaryPink;
 
-    final showImportTab = !kIsWeb && (Platform.isIOS || Platform.isMacOS);
     final navItems = [
       {'id': 'home', 'label': 'Bibliothèque', 'icon': LucideIcons.library},
       {'id': 'search', 'label': 'Recherche', 'icon': LucideIcons.search},
-      if (showImportTab)
+      if (!kIsWeb)
         {'id': 'queueImport', 'label': 'Import', 'icon': LucideIcons.download},
       {'id': 'share', 'label': 'Partager', 'icon': LucideIcons.qr_code},
       {'id': 'settings', 'label': 'Paramètres', 'icon': LucideIcons.settings},
@@ -97,112 +54,13 @@ class BottomNavBar extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 1. Integrated Mini-Player Section (if track is active)
+            // 1. Mini-lecteur intégré
             if (hasTrack) ...[
-              // Top Progress Line (Isolé pour 60 FPS sans rebuild de la barre de navigation)
-              _BottomNavProgressLine(ambientColor: ambientColor),
-
-              // Mini Player Controls Row
-              InkWell(
-                onTap: () => context.read<AudioProvider>().setIsFullPlayerOpen(true),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(
-                    children: [
-                      // Mini Artwork
-                      AppNetworkImage(
-                        imageUrl: track.effectiveCoverUrl,
-                        width: 40,
-                        height: 40,
-                        borderRadius: 10,
-                      ),
-                      const SizedBox(width: 10),
-
-                      // Track Info
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              track.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                                letterSpacing: -0.2,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              track.artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                                color: ambientColor,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // Previous
-                      IconButton(
-                        onPressed: () => context.read<AudioProvider>().playPrevious(),
-                        tooltip: 'Morceau précédent',
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.all(4),
-                        icon: const Icon(LucideIcons.skip_back, size: 18, color: Colors.white),
-                      ),
-
-                      // Hero Play/Pause
-                      GestureDetector(
-                        onTap: () => context.read<AudioProvider>().togglePlayPause(),
-                        child: Container(
-                          width: 36,
-                          height: 36,
-                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: ambientColor,
-                            boxShadow: [
-                              BoxShadow(
-                                color: ambientColor.withValues(alpha: 0.6),
-                                blurRadius: 10,
-                              ),
-                            ],
-                          ),
-                          child: Center(
-                            child: Icon(
-                              isPlaying ? LucideIcons.pause : LucideIcons.play,
-                              size: 16,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      // Next
-                      IconButton(
-                        onPressed: () => context.read<AudioProvider>().playNext(),
-                        tooltip: 'Morceau suivant',
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.all(4),
-                        icon: const Icon(LucideIcons.skip_forward, size: 18, color: Colors.white),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
+              const MiniPlayer(),
               const Divider(color: Color(0x1FFFFFFF), height: 1),
             ],
 
-            // 2. Navigation Tabs Section
+            // 2. Onglets de navigation
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               child: Row(

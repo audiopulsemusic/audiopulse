@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_view.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
+import '../widgets/view_hero_banner.dart';
 
 enum SharePlatform { ios, android }
 
@@ -107,12 +108,9 @@ class _ShareViewState extends State<ShareView> {
   Future<void> _copyCurrentUrl() async {
     await Clipboard.setData(ClipboardData(text: _currentUrl));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Lien ${_selectedPlatform == SharePlatform.ios ? "iOS" : "Android"} copié dans le presse-papier !'),
-        duration: const Duration(seconds: 2),
-        behavior: SnackBarBehavior.floating,
-      ),
+    AppTheme.showToast(
+      context,
+      'Lien ${_selectedPlatform == SharePlatform.ios ? "iOS" : "Android"} copié dans le presse-papier !',
     );
   }
 
@@ -124,7 +122,7 @@ class _ShareViewState extends State<ShareView> {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        backgroundColor: const Color(0xFF141721),
+        backgroundColor: AppTheme.surfaceElevated,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
           side: const BorderSide(color: Color(0x33FFFFFF)),
@@ -193,124 +191,60 @@ class _ShareViewState extends State<ShareView> {
   @override
   Widget build(BuildContext context) {
     final isIos = _selectedPlatform == SharePlatform.ios;
+    final hasTrack = context.select<AudioProvider, bool>((a) => a.currentTrack != null);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: 110),
+        padding: EdgeInsets.only(
+          bottom: AppTheme.bottomDockClearance(context, hasTrack: hasTrack),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Banner Section (Identique aux autres vues de l'app)
-            Container(
-              width: double.infinity,
+            // Banner Section
+            ViewHeroBanner(
               margin: const EdgeInsets.only(top: 14, bottom: 20),
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [
-                    Color(0x33A855F7),
-                    Color(0x1FEC4899),
-                    Color(0x150A0D14),
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: const Color(0x33A855F7)),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x11A855F7),
-                    blurRadius: 20,
-                    offset: Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: const Color(0x33A855F7),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(color: const Color(0x4DA855F7)),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(LucideIcons.qr_code, size: 11, color: Color(0xFFC084FC)),
-                            SizedBox(width: 5),
-                            Text(
-                              'PARTAGE INSTANTANÉ',
-                              style: TextStyle(
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                                color: Color(0xFFC084FC),
-                                letterSpacing: 1.1,
-                              ),
-                            ),
-                          ],
-                        ),
+              tagIcon: LucideIcons.qr_code,
+              tagLabel: 'PARTAGE INSTANTANÉ',
+              title: 'Partager Audio Pulse',
+              subtitle: 'Faites scanner ce QR code pour installer l\'application instantanément sur iPhone ou Android.',
+              accentColor: const Color(0xFFA855F7),
+              secondaryColor: AppTheme.primaryPink,
+              tagTextColor: const Color(0xFFC084FC),
+              trailing: _isMobilePlatform
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: const Color(0x22FBBF24),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: const Color(0x4DFBBF24)),
                       ),
-                      if (_isMobilePlatform)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0x22FBBF24),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: const Color(0x4DFBBF24)),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.sun, size: 11, color: Color(0xFFFBBF24)),
+                          SizedBox(width: 4),
+                          Text(
+                            'LUMINOSITÉ MAX',
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFFBBF24),
+                              letterSpacing: 0.8,
+                            ),
                           ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(LucideIcons.sun, size: 11, color: Color(0xFFFBBF24)),
-                              SizedBox(width: 4),
-                              Text(
-                                'LUMINOSITÉ MAX',
-                                style: TextStyle(
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFFBBF24),
-                                  letterSpacing: 0.8,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Partager Audio Pulse',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: Colors.white,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Faites scanner ce QR code pour installer l\'application instantanément sur iPhone ou Android.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.textSecondary,
-                      height: 1.35,
-                    ),
-                  ),
-                ],
-              ),
+                        ],
+                      ),
+                    )
+                  : null,
             ),
 
             // Sélecteur de plateforme (iOS / Android)
             Container(
               padding: const EdgeInsets.all(4),
               decoration: BoxDecoration(
-                color: const Color(0xFF141721),
+                color: AppTheme.surfaceElevated,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: const Color(0x1FFFFFFF)),
               ),
@@ -407,7 +341,7 @@ class _ShareViewState extends State<ShareView> {
             Container(
               padding: const EdgeInsets.all(24),
               decoration: BoxDecoration(
-                color: const Color(0xFF141721),
+                color: AppTheme.surfaceElevated,
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: const Color(0x1FFFFFFF)),
                 boxShadow: const [
