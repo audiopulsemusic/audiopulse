@@ -25,7 +25,12 @@ class NetworkUnavailableException extends NetworkException {
 /// A response was received but is unusable: bad status, malformed JSON, or an
 /// unexpected structure.
 class InvalidResponseException extends NetworkException {
-  const InvalidResponseException([super.message = 'Réponse invalide.']);
+  const InvalidResponseException([
+    super.message = 'Réponse invalide.',
+    this.statusCode,
+  ]);
+
+  final int? statusCode;
 
   /// Creates an exception for a non-success status code.
   factory InvalidResponseException.status(int statusCode) {
@@ -34,7 +39,7 @@ class InvalidResponseException extends NetworkException {
       404 => 'Contenu introuvable ($statusCode).',
       _ => 'Réponse inattendue ($statusCode).',
     };
-    return InvalidResponseException(reason);
+    return InvalidResponseException(reason, statusCode);
   }
 }
 

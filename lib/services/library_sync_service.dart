@@ -72,6 +72,10 @@ class LibrarySyncService {
       if (artistName.contains(', ')) {
         artistName = artistName.split(', ')[0].trim();
       }
+      final xCollabMatch = RegExp(r'\s+x\s+', caseSensitive: false).firstMatch(artistName);
+      if (xCollabMatch != null) {
+        artistName = artistName.substring(0, xCollabMatch.start).trim();
+      }
 
       if (i % 10 == 0) {
         onProgress(i + 1, total, "$trackTitle - $artistName");

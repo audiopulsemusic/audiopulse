@@ -11,11 +11,13 @@ import 'package:http/testing.dart';
 void main() {
   group('BrowserHttpClient client profiles', () {
     test('maps YouTube c parameter to transport user agents', () {
+      expect(BrowserHttpClient.clientProfile(Uri.parse('https://x.test/audio?c=VISIONOS')), 'visionos');
       expect(BrowserHttpClient.clientProfile(Uri.parse('https://x.test/audio?c=ANDROID')), 'android');
       expect(BrowserHttpClient.clientProfile(Uri.parse('https://x.test/audio?c=ANDROID_VR')), 'android');
       expect(BrowserHttpClient.clientProfile(Uri.parse('https://x.test/audio?c=IOS')), 'ios');
       expect(BrowserHttpClient.clientProfile(Uri.parse('https://x.test/audio?c=TV')), 'tv');
       expect(BrowserHttpClient.clientProfile(Uri.parse('https://x.test/audio')), 'desktop');
+      expect(BrowserHttpClient.userAgentFor(Uri.parse('https://x.test/audio?c=VISIONOS')), contains('Safari/605.1.15'));
       expect(BrowserHttpClient.userAgentFor(Uri.parse('https://x.test/audio?c=ANDROID')), contains('Android'));
       expect(BrowserHttpClient.userAgentFor(Uri.parse('https://x.test/audio?c=IOS')), contains('iPhone'));
     });

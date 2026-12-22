@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'network/network_guard.dart';
@@ -28,12 +29,62 @@ class AppUpdateInfo {
   });
 }
 
+/// Statut d'une vérification de mise à jour GitHub.
+enum UpdateCheckStatus { updateAvailable, upToDate, failed }
+
+/// Résultat structuré d'une vérification de mise à jour.
+class UpdateCheckResult {
+  final UpdateCheckStatus status;
+  final AppUpdateInfo? updateInfo;
+
+  const UpdateCheckResult._({
+    required this.status,
+    this.updateInfo,
+  });
+
+  const UpdateCheckResult.available(AppUpdateInfo info)
+      : this._(status: UpdateCheckStatus.updateAvailable, updateInfo: info);
+
+  const UpdateCheckResult.upToDate()
+      : this._(status: UpdateCheckStatus.upToDate);
+
+  const UpdateCheckResult.failed()
+      : this._(status: UpdateCheckStatus.failed);
+}
+
 /// Vérifie de façon non bloquante les nouvelles versions publiées sur GitHub Releases.
 class AppUpdateService {
   static final AppUpdateService instance = AppUpdateService();
 
-  /// Version applicative courante alignée avec `pubspec.yaml` (`version: 1.0.3+4`).
-  static const String currentVersion = '1.0.3';
+  /// Version de repli si [init] n'a pas encore été appelé ou échoue (ex. tests).
+  static const String fallbackVersion = '1.0.6';
+
+  static String _currentVersion = fallbackVersion;
+
+  /// Version applicative courante, résolue dynamiquement au démarrage via [init].
+  static String get currentVersion => _currentVersion;
+
+  /// Initialise [currentVersion] depuis les métadonnées natives du package (`pubspec.yaml`).
+  static Future<void> init({
+    Future<PackageInfo> Function()? packageInfoLoader,
+  }) async {
+    try {
+      final info = await (packageInfoLoader ?? PackageInfo.fromPlatform)();
+      final normalized = normalizeVersion(info.version);
+      if (normalized.isNotEmpty) {
+        _currentVersion = normalized;
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AppUpdateService] Lecture PackageInfo ignorée: $e');
+      }
+    }
+  }
+
+  @visibleForTesting
+  static void resetVersionForTesting([String version = fallbackVersion]) {
+    _currentVersion = version;
+  }
 
   static const String _repoOwner = 'audiopulsemusic';
   static const String _repoName = 'audiopulse';
@@ -52,21 +103,26 @@ class AppUpdateService {
 
   final http.Client _httpClient;
   final DateTime Function() _clock;
-  final String _installedVersion;
+  final String? _installedVersionOverride;
   final bool _isAndroid;
   final bool _isIos;
+  final String? _androidAbiOverride;
+
+  String get _installedVersion => _installedVersionOverride ?? currentVersion;
 
   AppUpdateService({
     http.Client? httpClient,
     DateTime Function()? clock,
-    String installedVersion = currentVersion,
+    String? installedVersion,
     bool? isAndroid,
     bool? isIos,
+    String? androidAbi,
   })  : _httpClient = httpClient ?? http.Client(),
         _clock = clock ?? DateTime.now,
-        _installedVersion = installedVersion,
+        _installedVersionOverride = installedVersion,
         _isAndroid = isAndroid ?? (!kIsWeb && Platform.isAndroid),
-        _isIos = isIos ?? (!kIsWeb && Platform.isIOS);
+        _isIos = isIos ?? (!kIsWeb && Platform.isIOS),
+        _androidAbiOverride = androidAbi;
 
   /// Normalise une chaîne de version (`v1.2.3+4` -> `1.2.3`).
   @visibleForTesting
@@ -128,6 +184,15 @@ class AppUpdateService {
     bool force = false,
     SharedPreferences? prefs,
   }) async {
+    final result = await checkForUpdateResult(force: force, prefs: prefs);
+    return result.updateInfo;
+  }
+
+  /// Variante détaillée de [checkForUpdate] distinguant « à jour » et « échec réseau ».
+  Future<UpdateCheckResult> checkForUpdateResult({
+    bool force = false,
+    SharedPreferences? prefs,
+  }) async {
     try {
       final store = prefs ?? await SharedPreferences.getInstance();
       final now = _clock();
@@ -137,7 +202,7 @@ class AppUpdateService {
         if (lastCheckMs > 0) {
           final elapsed = now.millisecondsSinceEpoch - lastCheckMs;
           if (elapsed >= 0 && elapsed < defaultCheckInterval.inMilliseconds) {
-            return null;
+            return const UpdateCheckResult.upToDate();
           }
         }
       }
@@ -160,7 +225,7 @@ class AppUpdateService {
 
       if (streamed.statusCode != 200) {
         await streamed.stream.drain<void>().catchError((_) {});
-        return null;
+        return const UpdateCheckResult.failed();
       }
 
       final bytes = await NetworkGuard.readLimited(
@@ -169,18 +234,24 @@ class AppUpdateService {
       ).timeout(const Duration(seconds: 8));
 
       final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
-      if (decoded is! Map<String, dynamic>) return null;
+      if (decoded is! Map<String, dynamic>) {
+        return const UpdateCheckResult.failed();
+      }
 
-      return parseReleasePayload(
+      final update = parseReleasePayload(
         decoded,
         dismissedVersion:
             force ? null : store.getString(_prefsDismissedVersionKey),
       );
+      if (update != null) {
+        return UpdateCheckResult.available(update);
+      }
+      return const UpdateCheckResult.upToDate();
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[AppUpdateService] Vérification GitHub ignorée: $e');
       }
-      return null;
+      return const UpdateCheckResult.failed();
     }
   }
 
@@ -241,6 +312,7 @@ class AppUpdateService {
     final targetExt = _isAndroid ? '.apk' : (_isIos ? '.ipa' : '');
     if (targetExt.isEmpty) return fallback;
 
+    final candidates = <({String name, Uri uri})>[];
     for (final item in assets) {
       if (item is! Map<String, dynamic>) continue;
       final name = (item['name'] as String?)?.toLowerCase() ?? '';
@@ -248,10 +320,34 @@ class AppUpdateService {
       final rawUrl = (item['browser_download_url'] as String?)?.trim() ?? '';
       final uri = Uri.tryParse(rawUrl);
       if (uri != null && isAllowedGitHubUri(uri)) {
-        return uri;
+        candidates.add((name: name, uri: uri));
       }
     }
-    return fallback;
+
+    if (candidates.isEmpty) return fallback;
+    if (candidates.length == 1) return candidates.first.uri;
+
+    // Plusieurs APK par ABI : sélectionne celui correspondant à l'appareil,
+    // ou renvoie vers la page Release en cas de doute pour éviter un APK incompatible.
+    if (_isAndroid) {
+      final abi = _androidAbiOverride ?? _detectAndroidAbiToken(Platform.version);
+      if (abi != null) {
+        for (final candidate in candidates) {
+          if (candidate.name.contains(abi)) return candidate.uri;
+        }
+      }
+      return fallback;
+    }
+
+    return candidates.first.uri;
+  }
+
+  static String? _detectAndroidAbiToken(String platformVersion) {
+    final lower = platformVersion.toLowerCase();
+    if (lower.contains('android_arm64')) return 'arm64-v8a';
+    if (lower.contains('android_arm')) return 'armeabi-v7a';
+    if (lower.contains('android_x64')) return 'x86_64';
+    return null;
   }
 
   /// Mémorise que l'utilisateur souhaite reporter cette version précise.

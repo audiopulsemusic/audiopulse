@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.0.5+6
+version: 1.0.6+7
 
 environment:
   sdk: ^3.10.4
@@ -33,13 +33,13 @@ dependencies:
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.9
+  cupertino_icons: ^2.0.0
   provider: ^6.1.5+1
   just_audio: ^0.10.6
-  google_fonts: ^8.2.1
+  google_fonts: ^9.0.0
   http: ^1.6.0
   shared_preferences: ^2.5.5
-  flutter_lucide: ^1.11.0
+  flutter_lucide: ^1.94.0
   # MED-05 NOTE: sqflite >=2.4.3 and sqflite_common_ffi >=2.4.1 require Dart SDK >=3.12.0.
   # These are the latest versions compatible with the current SDK (3.10.4).
   # Upgrade by running `flutter upgrade` then `flutter pub upgrade`.
@@ -49,10 +49,12 @@ dependencies:
   path: ^1.9.1
   youtube_explode_dart: ^3.1.0
   audio_service: ^0.18.19
-  audio_session: ^0.1.18
-  permission_handler: ^11.3.1
+  audio_session: ^0.2.4
+  # Conservé en ^12.0.1 (permission_handler 13+ exige compileSdk 37 / AGP 9.1.1, alors que Flutter cible API 36).
+  permission_handler: ^12.0.1
   url_launcher: ^6.3.2
   qr_flutter: ^4.1.0
+  package_info_plus: ^10.2.2
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -67,12 +69,20 @@ dev_dependencies:
 
 flutter_launcher_icons:
   android: "launcher_icon"
+  image_path: "assets/icon/app_icon.png"
+  image_path_android: "assets/icon_variants/android_legacy.png"
+  adaptive_icon_background: "#ffffff"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  adaptive_icon_foreground_inset: 6
+  adaptive_icon_monochrome: "assets/icon_variants/android_monochrome.png"
+  min_sdk_android: 21
   ios: true
   remove_alpha_ios: true
-  image_path: "assets/icon/app_icon.png"
-  adaptive_icon_background: "#0a0c10"
-  adaptive_icon_foreground: "assets/icon/app_icon.png"
-  min_sdk_android: 21
+  background_color_ios: "#ffffff"
+  image_path_ios: "assets/icon/app_icon.png"
+  image_path_ios_dark_transparent: "assets/icon/app_icon.png"
+  image_path_ios_tinted_grayscale: "assets/icon_variants/ios_tinted.png"
+  desaturate_tinted_to_grayscale_ios: false
   web:
     generate: true
     image_path: "assets/icon/app_icon.png"

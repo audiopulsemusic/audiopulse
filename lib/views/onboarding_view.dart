@@ -164,7 +164,7 @@ class _OnboardingViewState extends State<OnboardingView> {
                               padding: const EdgeInsets.symmetric(vertical: 16),
                               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                             ),
-                            icon: const Icon(LucideIcons.music, size: 18),
+                            icon: const Icon(LucideIcons.eighth_notes, size: 18),
                             label: const Text(
                               "Lancer l'import Apple Music",
                               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),

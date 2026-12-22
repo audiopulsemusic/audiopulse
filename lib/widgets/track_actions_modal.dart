@@ -142,7 +142,7 @@ class TrackActionsModal {
         // 3. Télécharger ou Supprimer la musique (liste + local)
         _buildPopupItem(
           value: isDownloaded ? 'delete_track' : 'toggle_download',
-          icon: isDownloaded ? LucideIcons.trash_2 : LucideIcons.download,
+          icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
           label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
           iconColor: isDownloaded ? const Color(0xFFF87171) : AppTheme.accentEmerald,
         ),
@@ -324,7 +324,7 @@ class TrackActionsModal {
                 // 3. Télécharger ou Supprimer la musique (liste + local)
                 _buildActionTile(
                   context: modalContext,
-                  icon: isDownloaded ? LucideIcons.trash_2 : LucideIcons.download,
+                  icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
                   label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
                   subtitle: isDownloaded
                       ? 'Supprimer de la liste et du stockage local'

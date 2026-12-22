@@ -12,7 +12,8 @@ import 'yt_client_profiles.dart';
 /// client sain suivant en première position, sans latence perdue ni mise à jour
 /// applicative urgente.
 class YtClientHealthTracker {
-  static const String _prefsKey = 'yt_innertube_client_health_v1';
+  static const String _legacyPrefsKey = 'yt_innertube_client_health_v1';
+  static const String _prefsKey = 'yt_innertube_client_health_v2';
 
   final int failureThreshold;
   final Duration cooldownDuration;
@@ -33,6 +34,9 @@ class YtClientHealthTracker {
     _hydrated = true;
     try {
       final store = prefs ?? await SharedPreferences.getInstance();
+      if (store.containsKey(_legacyPrefsKey)) {
+        await store.remove(_legacyPrefsKey);
+      }
       final raw = store.getString(_prefsKey);
       if (raw == null || raw.isEmpty) return;
       final decoded = jsonDecode(raw);

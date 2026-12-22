@@ -6,14 +6,38 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    AppUpdateService.resetVersionForTesting();
+  });
+
+  tearDown(() {
+    AppUpdateService.resetVersionForTesting();
   });
 
   group('AppUpdateService — Comparaison SemVer & Sécurité URL', () {
+    test('init résout dynamiquement currentVersion depuis PackageInfo et gère les erreurs', () async {
+      await AppUpdateService.init(
+        packageInfoLoader: () async => PackageInfo(
+          appName: 'Audio Pulse',
+          packageName: 'com.audiopulse.app',
+          version: 'v1.0.5+6',
+          buildNumber: '6',
+        ),
+      );
+      expect(AppUpdateService.currentVersion, '1.0.5');
+
+      // En cas d'erreur, conserve la dernière version connue sans lever d'exception
+      await AppUpdateService.init(
+        packageInfoLoader: () async => throw Exception('platform unavailable'),
+      );
+      expect(AppUpdateService.currentVersion, '1.0.5');
+    });
+
     test('compareVersions gère préfixes v, suffixes +build et numéros multi-chiffres', () {
       expect(AppUpdateService.compareVersions('v1.0.10', '1.0.2'), greaterThan(0));
       expect(AppUpdateService.compareVersions('v1.1.0', '1.0.9'), greaterThan(0));
@@ -175,6 +199,84 @@ void main() {
       final forced = await service.checkForUpdate(force: true);
       expect(forced, isNotNull);
       expect(forced!.latestVersion, '1.2.0');
+    });
+
+    test('sélectionne le bon APK selon ABI Android et fallback releasePageUrl si ambigu', () {
+      final multiAbiPayload = {
+        'tag_name': 'v1.1.0',
+        'draft': false,
+        'prerelease': false,
+        'html_url': 'https://github.com/audiopulsemusic/audiopulse/releases/tag/v1.1.0',
+        'assets': [
+          {
+            'name': 'app-arm64-v8a-release.apk',
+            'browser_download_url':
+                'https://github.com/audiopulsemusic/audiopulse/releases/download/v1.1.0/app-arm64-v8a-release.apk',
+          },
+          {
+            'name': 'app-armeabi-v7a-release.apk',
+            'browser_download_url':
+                'https://github.com/audiopulsemusic/audiopulse/releases/download/v1.1.0/app-armeabi-v7a-release.apk',
+          },
+          {
+            'name': 'app-x86_64-release.apk',
+            'browser_download_url':
+                'https://github.com/audiopulsemusic/audiopulse/releases/download/v1.1.0/app-x86_64-release.apk',
+          },
+        ],
+      };
+
+      final arm32 = AppUpdateService(
+        installedVersion: '1.0.5',
+        isAndroid: true,
+        isIos: false,
+        androidAbi: 'armeabi-v7a',
+      ).parseReleasePayload(multiAbiPayload);
+      expect(arm32!.downloadUrl.path, endsWith('app-armeabi-v7a-release.apk'));
+
+      final unknownAbi = AppUpdateService(
+        installedVersion: '1.0.5',
+        isAndroid: true,
+        isIos: false,
+        androidAbi: 'mips64',
+      ).parseReleasePayload(multiAbiPayload);
+      expect(unknownAbi!.downloadUrl, unknownAbi.releasePageUrl);
+    });
+
+    test('checkForUpdateResult distingue erreur réseau, app à jour et mise à jour disponible', () async {
+      final failedService = AppUpdateService(
+        httpClient: MockClient((_) async => http.Response('rate limit', 403)),
+        installedVersion: '1.0.5',
+      );
+      final failed = await failedService.checkForUpdateResult(force: true);
+      expect(failed.status, UpdateCheckStatus.failed);
+      expect(failed.updateInfo, isNull);
+
+      final upToDateService = AppUpdateService(
+        httpClient: MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(jsonEncode({'tag_name': 'v1.0.5', 'draft': false, 'prerelease': false})),
+            200,
+          ),
+        ),
+        installedVersion: '1.0.5',
+      );
+      final upToDate = await upToDateService.checkForUpdateResult(force: true);
+      expect(upToDate.status, UpdateCheckStatus.upToDate);
+      expect(upToDate.updateInfo, isNull);
+
+      final availableService = AppUpdateService(
+        httpClient: MockClient(
+          (_) async => http.Response.bytes(
+            utf8.encode(jsonEncode({'tag_name': 'v1.0.6', 'draft': false, 'prerelease': false})),
+            200,
+          ),
+        ),
+        installedVersion: '1.0.5',
+      );
+      final available = await availableService.checkForUpdateResult(force: true);
+      expect(available.status, UpdateCheckStatus.updateAvailable);
+      expect(available.updateInfo?.latestVersion, '1.0.6');
     });
   });
 

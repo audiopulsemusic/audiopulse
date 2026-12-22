@@ -124,6 +124,22 @@ void main() {
         throwsFormatException,
       );
     });
+
+    test('cleans collaborative artist names with X / x without altering trailing X', () async {
+      await LibrarySyncService.instance.syncReleases(
+        const [
+          'Track One|||Ninho X Niska|||Album A|||200||||||apple_import',
+          'Track Two|||Lil Uzi Vert x Future|||Album B|||210||||||apple_import',
+          'Old Town Road|||Lil Nas X|||7 EP|||157||||||apple_import',
+        ],
+        onProgress: (_, _, _) {},
+      );
+
+      final all = await DatabaseService.instance.getAllTracks();
+      expect(all.firstWhere((t) => t.title == 'Track One').artist, 'Ninho');
+      expect(all.firstWhere((t) => t.title == 'Track Two').artist, 'Lil Uzi Vert');
+      expect(all.firstWhere((t) => t.title == 'Old Town Road').artist, 'Lil Nas X');
+    });
   });
 
   group('AlbumPlaylistStage Tout télécharger & AppTheme.bottomDockClearance', () {

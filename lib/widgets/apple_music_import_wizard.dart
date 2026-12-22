@@ -200,7 +200,7 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
             shape: BoxShape.circle,
           ),
           child: Icon(
-            isCsv ? LucideIcons.file_spreadsheet : LucideIcons.music,
+            isCsv ? LucideIcons.file_spreadsheet : LucideIcons.eighth_notes,
             size: 40,
             color: isCsv ? AppTheme.accentEmerald : AppTheme.primaryPink,
           ),

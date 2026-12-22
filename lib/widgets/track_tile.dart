@@ -165,10 +165,7 @@ class TrackTile extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     onPressed: () async {
                       final audio = context.read<AudioProvider>();
-                      if (!audio.allTracks.any((t) => t.id == effectiveTrack.id)) {
-                        await audio.playTrack(effectiveTrack);
-                      }
-                      await audio.toggleDownload(effectiveTrack.id);
+                      await audio.toggleDownload(effectiveTrack.id, effectiveTrack);
                     },
                     tooltip: 'Télécharger en local',
                     icon: Icon(

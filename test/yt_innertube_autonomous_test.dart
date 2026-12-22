@@ -575,5 +575,192 @@ void main() {
         throwsA(isA<SecurityValidationException>()),
       );
     });
+
+    test('isole le visitorData par profil (WEB vs VISIONOS), rejette les flux bridés à 1 Mio et purge la quarantaine legacy v1', () async {
+      // Simule un téléphone Android ayant mis visionos en quarantaine sous l'ancienne clé v1
+      SharedPreferences.setMockInitialValues({
+        'yt_innertube_client_health_v1': jsonEncode({
+          'visionos': {
+            'failures': 5,
+            'cooldownUntilMs': DateTime.now().add(const Duration(hours: 5)).millisecondsSinceEpoch,
+          },
+        }),
+      });
+
+      final tracker = YtClientHealthTracker();
+      await tracker.hydrate();
+      expect(tracker.isInCooldown('visionos'), isFalse);
+
+      String? playerReceivedVisitor;
+      String? probedRangeHeader;
+
+      final mockHttp = MockClient((request) async {
+        // 1. Recherche WEB renvoie un visitorData WEB incompatible avec VISIONOS
+        if (request.url.path.endsWith('/search')) {
+          return http.Response(
+            jsonEncode({
+              'responseContext': {'visitorData': 'CgtXRUJfUE9JU09ORURfVklTSVRPUg%3D%3D'},
+              'contents': const [],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        // 2. Endpoint guide appelé avec le contexte VISIONOS renvoie un jeton VISIONOS sain
+        if (request.url.path.endsWith('/guide')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final clientName =
+              ((body['context'] as Map)['client'] as Map)['clientName'] as String;
+          expect(clientName, 'VISIONOS');
+          return http.Response(
+            jsonEncode({
+              'responseContext': {'visitorData': 'CgtWSVNJT05PU19DTEVBTl9UT0tFTg%3D%3D'},
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        // 3. Endpoint player : android_sdkless bridé à 1 Mio, visionos complet
+        if (request.url.path.endsWith('/player')) {
+          final body = jsonDecode(request.body) as Map<String, dynamic>;
+          final clientMap = (body['context'] as Map)['client'] as Map;
+          final clientName = clientMap['clientName'] as String;
+
+          if (clientName == 'ANDROID') {
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'adaptiveFormats': [
+                    {
+                      'itag': 251,
+                      'url': 'https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=ANDROID',
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '5000000',
+                    }
+                  ]
+                }
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+
+          if (clientName == 'VISIONOS') {
+            playerReceivedVisitor = clientMap['visitorData'] as String?;
+            if (playerReceivedVisitor == 'CgtXRUJfUE9JU09ORURfVklTSVRPUg%3D%3D') {
+              return http.Response('{"error":{"code":400,"status":"FAILED_PRECONDITION"}}', 400);
+            }
+            return http.Response(
+              jsonEncode({
+                'playabilityStatus': {'status': 'OK'},
+                'streamingData': {
+                  'adaptiveFormats': [
+                    {
+                      'itag': 251,
+                      'url': 'https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=VISIONOS',
+                      'mimeType': 'audio/webm; codecs="opus"',
+                      'bitrate': 160000,
+                      'contentLength': '5000000',
+                    }
+                  ]
+                }
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+        }
+
+        // 4. Sonde CDN : reproduit fidèlement le piège YouTube 2026 où un client ANDROID
+        // répond 206 sur 1 octet (`bytes=1048576-1048576`) mais 403 sur une plage > 1 Mio.
+        if (request.method == 'GET' && request.url.host.endsWith('.googlevideo.com')) {
+          final range = request.headers['Range'] ?? '';
+          probedRangeHeader = range;
+          if (request.url.queryParameters['c'] == 'ANDROID') {
+            if (range == 'bytes=1048576-1048576') {
+              return http.Response.bytes([0], 206);
+            }
+            return http.Response('Forbidden past 1 MiB', 403);
+          }
+          return http.Response.bytes([0x1A, 0x45, 0xDF, 0xA3], 206);
+        }
+
+        return http.Response('Not Found', 404);
+      });
+
+      final client = YtInnertubeClient(
+        httpClient: mockHttp,
+        healthTracker: tracker,
+        hostResolver: (_) async => [InternetAddress('142.250.74.206')],
+      );
+
+      // Une recherche WEB préalable ne doit jamais contaminer le visitorData de VISIONOS
+      await client.searchVideos('Daft Punk');
+
+      // Même si androidSdkless est testé avant visionOs, la sonde > 1 Mio (0-1310719)
+      // détecte immédiatement son blocage 403 et bascule sur visionOs.
+      final manifest = await client.getStreamManifest(
+        'TCd6PfxOy0Y',
+        profiles: [YtClientProfiles.androidSdkless, YtClientProfiles.visionOs],
+      );
+
+      expect(playerReceivedVisitor, 'CgtWSVNJT05PU19DTEVBTl9UT0tFTg%3D%3D');
+      expect(probedRangeHeader, 'bytes=0-1310719');
+      expect(manifest.audioOnly.single.clientId, 'visionos');
+    });
+
+    test('openByteStream reprend exactement au curseur après une coupure réseau mobile transitoire', () async {
+      int attemptsOnSecondChunk = 0;
+      final requestedRanges = <String>[];
+
+      final mockHttp = MockClient((request) async {
+        final range = request.headers['Range']!;
+        requestedRanges.add(range);
+        if (range == 'bytes=256-511' && attemptsOnSecondChunk == 0) {
+          attemptsOnSecondChunk++;
+          throw const SocketException('Connection reset by peer', osError: OSError('ECONNRESET', 54));
+        }
+        final parts = range.replaceFirst('bytes=', '').split('-');
+        final start = int.parse(parts[0]);
+        final end = int.parse(parts[1]);
+        return http.Response.bytes(
+          List<int>.generate(end - start + 1, (i) => (start + i) & 0xFF),
+          206,
+        );
+      });
+
+      final client = YtInnertubeClient(
+        httpClient: mockHttp,
+        hostResolver: (_) async => [InternetAddress('142.250.74.206')],
+      );
+
+      final streamInfo = YtStreamInfo(
+        tag: 251,
+        url: Uri.parse('https://rr1---sn.googlevideo.com/videoplayback?itag=251&c=VISIONOS'),
+        container: YtStreamContainer.webm,
+        totalBytes: 600,
+        bitrateBps: 160000,
+        isAudioOnly: true,
+        clientId: 'visionos',
+      );
+
+      final collected = <int>[];
+      await for (final chunk in client.openByteStream(streamInfo, maxChunkBytes: 256)) {
+        collected.addAll(chunk);
+      }
+
+      expect(collected.length, 600);
+      expect(collected, List<int>.generate(600, (i) => i & 0xFF));
+      expect(requestedRanges, [
+        'bytes=0-255',
+        'bytes=256-511', // échoue (SocketException)
+        'bytes=256-511', // reprend sans repartir de 0 !
+        'bytes=512-599',
+      ]);
+    });
   });
 }

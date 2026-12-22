@@ -71,7 +71,7 @@ class QueueImportView extends StatelessWidget {
                     child: Column(
                       children: [
                         const Icon(
-                          LucideIcons.music,
+                          LucideIcons.eighth_notes,
                           size: 44,
                           color: AppTheme.primaryPink,
                         ),

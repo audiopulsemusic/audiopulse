@@ -19,6 +19,7 @@ class BrowserHttpClient extends http.BaseClient {
   @visibleForTesting
   static String clientProfile(Uri uri) {
     final value = (uri.queryParameters['c'] ?? '').toUpperCase();
+    if (value == 'VISIONOS' || value.contains('VISION')) return 'visionos';
     if (value.contains('ANDROID')) return 'android';
     if (value == 'IOS' || value.contains('IPHONE')) return 'ios';
     if (value == 'TV' || value.contains('TVHTML')) return 'tv';
@@ -27,6 +28,9 @@ class BrowserHttpClient extends http.BaseClient {
 
   static String userAgentFor(Uri uri) {
     switch (clientProfile(uri)) {
+      case 'visionos':
+        return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+            'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
       case 'android':
         return 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
             '(KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36';

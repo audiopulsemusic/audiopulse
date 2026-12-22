@@ -639,33 +639,88 @@ class AudioProvider extends ChangeNotifier {
     return stripped.isNotEmpty ? stripped : value.trim().toLowerCase();
   }
 
-  static bool _isPlaceholderAlbum(String album) {
-    final norm = _normalizeGhostField(album);
-    return norm.isEmpty || norm == 'single' || norm == 'streaming web';
-  }
-
   @visibleForTesting
   static String buildGhostSearchQuery(Track track) {
     final artist = track.artist.trim();
-    final album = track.album.trim();
     final title = track.title.trim();
-    if (_isPlaceholderAlbum(album)) {
-      return '$artist $title';
-    }
-    return '$artist$title';
+    if (artist.isEmpty) return title;
+    if (title.isEmpty) return artist;
+    return '$artist $title';
   }
 
   @visibleForTesting
   static bool matchesGhostTriplet(Track expected, Track candidate) {
-    final sameArtistAndTitle =
-        _normalizeGhostField(candidate.artist) ==
+    return _normalizeGhostField(candidate.artist) ==
             _normalizeGhostField(expected.artist) &&
         _normalizeGhostField(candidate.title) ==
             _normalizeGhostField(expected.title);
-    if (!sameArtistAndTitle) return false;
-    if (_isPlaceholderAlbum(expected.album)) return true;
-    return _normalizeGhostField(candidate.album) ==
-        _normalizeGhostField(expected.album);
+  }
+
+  static bool _needsGhostResolution(Track track) =>
+      track.source == 'apple_import' ||
+      (track.audioUrl.isEmpty && track.coverUrl.isEmpty);
+
+  Future<Track?> _resolveGhostTrack(Track track) async {
+    Track? officialTrack;
+    try {
+      final query = buildGhostSearchQuery(track);
+      final candidates = await _fetchService.searchInnerTubeMusicTracks(
+        query,
+        limit: 20,
+      );
+      if (kDebugMode) {
+        debugPrint('[AudioProvider] 👻 Recherche ghost: $query (${candidates.length} candidats)');
+      }
+      for (final candidate in candidates) {
+        if (matchesGhostTriplet(track, candidate)) {
+          officialTrack = candidate;
+          break;
+        }
+      }
+      if (kDebugMode && officialTrack == null) {
+        final preview = candidates
+            .take(3)
+            .map((c) => '${c.artist} - ${c.title} - ${c.album}')
+            .join(' | ');
+        debugPrint(
+          '[AudioProvider] 🚫 Aucun match exact pour '
+          '"${track.artist} - ${track.title} - ${track.album}". '
+          'Top candidats: $preview',
+        );
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('[AudioProvider] Erreur lors de la résolution JIT : $e');
+    }
+
+    if (officialTrack == null) return null;
+
+    if (officialTrack.albumId.isNotEmpty) {
+      final newAlbum = Album(
+        id: officialTrack.albumId,
+        title: officialTrack.album,
+        artist: officialTrack.artist,
+        artistId: officialTrack.artistId,
+        coverUrl: officialTrack.coverUrl,
+        releaseYear: officialTrack.releaseYear,
+        tracksCount: 1,
+        genre: officialTrack.genre,
+        ambientColor: officialTrack.ambientColor,
+      );
+      unawaited(_dbService.saveAlbumsIndex([newAlbum]));
+    }
+
+    return track.copyWith(
+      title: officialTrack.title,
+      artist: officialTrack.artist,
+      album: officialTrack.album,
+      coverUrl: officialTrack.coverUrl,
+      audioUrl: officialTrack.audioUrl,
+      duration: officialTrack.duration,
+      artistId: officialTrack.artistId.isNotEmpty ? officialTrack.artistId : track.artistId,
+      albumId: officialTrack.albumId.isNotEmpty ? officialTrack.albumId : track.albumId,
+      source: 'music',
+      ambientColor: officialTrack.ambientColor,
+    );
   }
 
   // Playback Control Actions
@@ -701,49 +756,19 @@ class AudioProvider extends ChangeNotifier {
       }
     }
 
-    // --- RÉSOLUTION JUST-IN-TIME (Fantômes Apple Music) ---
+    // --- RÉSOLUTION JUST-IN-TIME (Fantômes Apple Music / CSV) ---
     // Exécutée avant toute sélection pour ne rien sélectionner si le triplet exact ne matche pas.
-    if (effectiveTrack.source == 'apple_import' ||
-        (effectiveTrack.audioUrl.isEmpty && effectiveTrack.coverUrl.isEmpty)) {
+    if (_needsGhostResolution(effectiveTrack)) {
       _isLoadingStream = true;
       _loadingTrackId = effectiveTrack.id;
       _streamStatusMessage = 'Résolution haute qualité...';
       notifyListeners();
 
-      Track? officialTrack;
-      try {
-        final query = buildGhostSearchQuery(effectiveTrack);
-        final candidates = await _fetchService.searchInnerTubeMusicTracks(
-          query,
-          limit: 20,
-        );
-        if (kDebugMode) {
-          debugPrint('[AudioProvider] 👻 Recherche ghost: $query (${candidates.length} candidats)');
-        }
-        for (final candidate in candidates) {
-          if (matchesGhostTriplet(effectiveTrack, candidate)) {
-            officialTrack = candidate;
-            break;
-          }
-        }
-        if (kDebugMode && officialTrack == null) {
-          final preview = candidates
-              .take(3)
-              .map((c) => '${c.artist} - ${c.title} - ${c.album}')
-              .join(' | ');
-          debugPrint(
-            '[AudioProvider] 🚫 Aucun match exact pour '
-            '"${effectiveTrack.artist} - ${effectiveTrack.title} - ${effectiveTrack.album}". '
-            'Top candidats: $preview',
-          );
-        }
-      } catch (e) {
-        if (kDebugMode) debugPrint('[AudioProvider] Erreur lors de la résolution JIT : $e');
-      }
+      final resolvedGhost = await _resolveGhostTrack(effectiveTrack);
 
       if (_isDisposed || requestId != _currentPlayRequestId || transitionId != _playbackTransitionId) return;
 
-      if (officialTrack == null) {
+      if (resolvedGhost == null) {
         _isLoadingStream = false;
         _loadingTrackId = null;
         _streamStatusMessage = '';
@@ -751,33 +776,7 @@ class AudioProvider extends ChangeNotifier {
         return;
       }
 
-      effectiveTrack = effectiveTrack.copyWith(
-        title: officialTrack.title,
-        artist: officialTrack.artist,
-        album: officialTrack.album,
-        coverUrl: officialTrack.coverUrl,
-        audioUrl: officialTrack.audioUrl,
-        duration: officialTrack.duration,
-        artistId: officialTrack.artistId.isNotEmpty ? officialTrack.artistId : effectiveTrack.artistId,
-        albumId: officialTrack.albumId.isNotEmpty ? officialTrack.albumId : effectiveTrack.albumId,
-        source: 'music',
-        ambientColor: officialTrack.ambientColor,
-      );
-
-      if (officialTrack.albumId.isNotEmpty) {
-        final newAlbum = Album(
-          id: officialTrack.albumId,
-          title: officialTrack.album,
-          artist: officialTrack.artist,
-          artistId: officialTrack.artistId,
-          coverUrl: officialTrack.coverUrl,
-          releaseYear: officialTrack.releaseYear,
-          tracksCount: 1,
-          genre: officialTrack.genre,
-          ambientColor: officialTrack.ambientColor,
-        );
-        unawaited(_dbService.saveAlbumsIndex([newAlbum]));
-      }
+      effectiveTrack = resolvedGhost;
     }
 
     final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -1146,6 +1145,51 @@ class AudioProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Mélange la file d'attente sans interrompre ni modifier le morceau en cours :
+  /// le morceau actif reste en tête et les autres titres sont mélangés juste après.
+  void shuffleQueueKeepCurrent() {
+    if (_queue.length <= 1) return;
+
+    final activeIdx = (_queueIndex >= 0 && _queueIndex < _queue.length)
+        ? _queueIndex
+        : (_currentTrack != null
+            ? _queue.indexWhere((t) => t.id == _currentTrack!.id)
+            : -1);
+
+    if (activeIdx != -1) {
+      final current = _queue[activeIdx];
+      final rest = List<Track>.from(_queue)..removeAt(activeIdx);
+      rest.shuffle();
+      _queue = [current, ...rest];
+      _queueIndex = 0;
+    } else {
+      _queue = List<Track>.from(_queue)..shuffle();
+      _queueIndex = 0;
+    }
+
+    _syncHandlerQueue();
+    notifyListeners();
+  }
+
+  /// Lance une liste en lecture aléatoire : si un morceau est déjà en cours,
+  /// il continue sans interruption et la liste mélangée est placée juste après.
+  Future<void> playShuffledAfterCurrent(List<Track> tracks) async {
+    if (_isDisposed || tracks.isEmpty) return;
+
+    final current = _currentTrack;
+    if (current == null) {
+      final shuffled = List<Track>.from(tracks)..shuffle();
+      await playTrack(shuffled.first, shuffled);
+      return;
+    }
+
+    final rest = tracks.where((t) => t.id != current.id).toList()..shuffle();
+    _queue = [current, ...rest];
+    _queueIndex = 0;
+    _syncHandlerQueue();
+    notifyListeners();
+  }
+
   // Search Live YouTube & Online Music
   Future<List<Track>> searchOnline(String query) async {
     if (query.trim().isEmpty) return [];
@@ -1347,15 +1391,29 @@ class AudioProvider extends ChangeNotifier {
       return;
     }
 
-    final downloaded = await downloadController.download(current);
+    Track targetToDownload = current;
+    if (_needsGhostResolution(targetToDownload)) {
+      _downloadProgress[trackId] = 0.0;
+      notifyListeners();
+      final resolvedGhost = await _resolveGhostTrack(targetToDownload);
+      if (_isDisposed) return;
+      if (resolvedGhost == null) {
+        _downloadProgress.remove(trackId);
+        notifyListeners();
+        return;
+      }
+      targetToDownload = resolvedGhost;
+    }
+
+    final downloaded = await downloadController.download(targetToDownload);
     if (downloaded == null || _isDisposed) {
       notifyListeners();
       return;
     }
 
     Track updatedTrack = downloaded;
-    final artistName = current.artist.trim();
-    final artistId = current.artistId.trim();
+    final artistName = targetToDownload.artist.trim();
+    final artistId = targetToDownload.artistId.trim();
 
     // Enrich metadata (including artistAvatarUrl & local disk cache) via artistId or artistName fallback.
     if (artistName.isNotEmpty || artistId.isNotEmpty) {
@@ -1406,7 +1464,7 @@ class AudioProvider extends ChangeNotifier {
     }
 
     try {
-      final match = await _fetchService.findMatchingReleaseTrack(current);
+      final match = await _fetchService.findMatchingReleaseTrack(targetToDownload);
       if (match.matchedTrack != null && match.matchedAlbum != null) {
         final matchedCoverUrl = match.matchedAlbum!.coverUrl;
         String? matchedLocalCover = updatedTrack.localCoverPath;
@@ -1423,23 +1481,23 @@ class AudioProvider extends ChangeNotifier {
           artistId: artistId.isNotEmpty ? artistId : match.matchedAlbum!.artistId,
         );
         await _dbService.insertOrUpdateAlbum(match.matchedAlbum!);
-      } else if (current.album.isNotEmpty && current.album != 'Streaming Web' && current.album != 'Single') {
-        final generatedAlbumId = 'album_${artistName}_${current.album}'.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '_');
+      } else if (targetToDownload.album.isNotEmpty && targetToDownload.album != 'Streaming Web' && targetToDownload.album != 'Single') {
+        final generatedAlbumId = 'album_${artistName}_${targetToDownload.album}'.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '_');
         updatedTrack = updatedTrack.copyWith(albumId: generatedAlbumId);
         await _dbService.insertOrUpdateAlbum(Album(
           id: generatedAlbumId,
-          title: current.album,
+          title: targetToDownload.album,
           artist: artistName,
           artistId: artistId,
-          coverUrl: current.coverUrl,
+          coverUrl: targetToDownload.coverUrl,
           releaseYear: DateTime.now().year,
           tracksCount: 1,
-          genre: current.genre,
-          ambientColor: current.ambientColor,
+          genre: targetToDownload.genre,
+          ambientColor: targetToDownload.ambientColor,
           tracks: [],
         ));
-        if (current.coverUrl.isNotEmpty) {
-          unawaited(LocalArtworkService.instance.downloadArtwork(current.coverUrl));
+        if (targetToDownload.coverUrl.isNotEmpty) {
+          unawaited(LocalArtworkService.instance.downloadArtwork(targetToDownload.coverUrl));
         }
       }
     } catch (e) {
@@ -1540,7 +1598,12 @@ class AudioProvider extends ChangeNotifier {
 
     Future<void> worker() async {
       while (!_isDisposed && cursor < pending.length) {
-        final item = pending[cursor++];
+        var item = pending[cursor++];
+        if (_needsGhostResolution(item)) {
+          final resolvedGhost = await _resolveGhostTrack(item);
+          if (resolvedGhost == null || _isDisposed) continue;
+          item = resolvedGhost;
+        }
         final seeded = sharedLocalCover != null &&
                 (item.localCoverPath == null || item.localCoverPath!.isEmpty)
             ? item.copyWith(localCoverPath: sharedLocalCover)

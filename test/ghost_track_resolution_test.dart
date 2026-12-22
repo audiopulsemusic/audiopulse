@@ -45,10 +45,10 @@ void main() {
     source: 'apple_import',
   );
 
-  test('buildGhostSearchQuery formate artist album morceau et omet le placeholder Single', () {
+  test('buildGhostSearchQuery formate la requête sur artiste et titre', () {
     expect(
       AudioProvider.buildGhostSearchQuery(ghost),
-      'Daft Punk Discovery Veridis Quo',
+      'Daft Punk Veridis Quo',
     );
     final singleGhost = ghost.copyWith(
       artist: 'The Game',
@@ -61,7 +61,7 @@ void main() {
     );
   });
 
-  test('matchesGhostTriplet valide {artist} - {title} - {album} et rejette tout écart', () {
+  test('matchesGhostTriplet valide le doublet {artist} - {title} et rejette tout écart', () {
     final exactCaseAndAccents = Track(
       id: 'abcdefghijk',
       title: 'véridis quô',
@@ -74,15 +74,15 @@ void main() {
     );
     expect(AudioProvider.matchesGhostTriplet(ghost, exactCaseAndAccents), isTrue);
 
-    final wrongAlbum = exactCaseAndAccents.copyWith(album: 'Alive 2007');
+    final differentAlbum = exactCaseAndAccents.copyWith(album: 'Alive 2007');
     final wrongTitle = exactCaseAndAccents.copyWith(title: 'Veridis Quo (Live)');
     final wrongArtist = exactCaseAndAccents.copyWith(artist: 'Justice');
 
-    expect(AudioProvider.matchesGhostTriplet(ghost, wrongAlbum), isFalse);
+    expect(AudioProvider.matchesGhostTriplet(ghost, differentAlbum), isTrue);
     expect(AudioProvider.matchesGhostTriplet(ghost, wrongTitle), isFalse);
     expect(AudioProvider.matchesGhostTriplet(ghost, wrongArtist), isFalse);
 
-    // Cas Single (aucun album précis importé) : accepte l'album officiel si artiste + titre matchent
+    // Cas Single : accepte l'album officiel si artiste + titre matchent
     final singleGhost = ghost.copyWith(
       artist: 'The Game',
       title: '100 (feat. Drake)',
@@ -101,7 +101,7 @@ void main() {
     expect(AudioProvider.matchesGhostTriplet(singleGhost, officialGame), isTrue);
     expect(AudioProvider.matchesGhostTriplet(singleGhost, karaokeGame), isFalse);
 
-    // Cas réel de ponctuation différente (virgule dans "Sex, Love & Pain II")
+    // Cas réel de ponctuation différente
     final tankGhost = ghost.copyWith(
       artist: 'Tank',
       title: '#BDAY (feat. Chris Brown, Siya & Sage the Gemini)',
@@ -126,6 +126,19 @@ void main() {
       album: "Bitch I'm the Shit 2",
     );
     expect(AudioProvider.matchesGhostTriplet(tygaGhost, tygaYtm), isTrue);
+
+    // Cas réel Apple Music ("Talk That - Single" vs "Talk That") : validé par le doublet artiste + titre
+    final trapMannyGhost = ghost.copyWith(
+      artist: 'Trap Manny',
+      title: 'Talk That',
+      album: 'Talk That - Single',
+    );
+    final trapMannyYtm = exactCaseAndAccents.copyWith(
+      artist: 'Trap Manny',
+      title: 'Talk That',
+      album: 'Talk That',
+    );
+    expect(AudioProvider.matchesGhostTriplet(trapMannyGhost, trapMannyYtm), isTrue);
   });
 
   test('YtStreamResolver.resolveVideoId refuse tout repli pour un ghost apple_import', () async {

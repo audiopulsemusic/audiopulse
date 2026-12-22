@@ -160,12 +160,11 @@ class _ArtistViewState extends State<ArtistView> {
     }
 
     if (allPlayableTracks.isNotEmpty) {
-      final shuffled = List<Track>.from(allPlayableTracks)..shuffle();
-      audio.playTrack(shuffled.first, shuffled);
+      await audio.playShuffledAfterCurrent(allPlayableTracks);
       if (mounted) {
         AppTheme.showToast(
           context,
-          'Lecture aléatoire : ${artist.name} (${shuffled.length} titres)',
+          'Lecture aléatoire : ${artist.name} (${allPlayableTracks.length} titres)',
         );
       }
     }
@@ -547,7 +546,7 @@ class _ArtistViewState extends State<ArtistView> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildSectionHeader(
-          icon: LucideIcons.music,
+          icon: LucideIcons.eighth_notes,
           iconColor: AppTheme.primaryPink,
           title: title,
           trailing: showToggle

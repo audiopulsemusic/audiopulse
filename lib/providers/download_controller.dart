@@ -73,6 +73,8 @@ class DownloadController extends ChangeNotifier {
   }
 
   Future<Track?> _download(Track track) async {
+    _progress[track.id] = 0.0;
+    notifyListeners();
     try {
       for (var attempt = 1; attempt <= _retryLimit; attempt++) {
         try {

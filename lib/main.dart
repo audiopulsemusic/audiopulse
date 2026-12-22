@@ -65,6 +65,7 @@ Future<void> main() async {
   final prefsFuture = SharedPreferences.getInstance();
   await Future.wait<Object?>([
     prefsFuture,
+    AppUpdateService.init(),
     SystemChrome.setPreferredOrientations([
       DeviceOrientation.portraitUp,
       DeviceOrientation.portraitDown,
@@ -109,6 +110,7 @@ class MainLayout extends StatefulWidget {
 class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
   late bool _showOnboarding;
   late bool _isLoading;
+  bool _isCheckingUpdate = false;
 
   @override
   void initState() {
@@ -146,10 +148,17 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
 
   /// Vérifie de façon non bloquante les mises à jour GitHub (max 1 fois / 24h).
   void _checkForUpdatesPostFrame() {
+    if (_isCheckingUpdate) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final update = await AppUpdateService.instance.checkForUpdate();
-      if (!mounted || update == null) return;
-      await UpdateAvailableDialog.show(context, update);
+      if (!mounted || _isCheckingUpdate) return;
+      _isCheckingUpdate = true;
+      try {
+        final update = await AppUpdateService.instance.checkForUpdate();
+        if (!mounted || update == null) return;
+        await UpdateAvailableDialog.show(context, update);
+      } finally {
+        _isCheckingUpdate = false;
+      }
     });
   }
 
@@ -176,7 +185,9 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+    if (state == AppLifecycleState.resumed && !_isLoading && !_showOnboarding) {
+      _checkForUpdatesPostFrame();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       // Nettoyage ou synchronisation de sécurité lors de la mise en arrière-plan
     }
   }

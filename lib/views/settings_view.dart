@@ -7,8 +7,15 @@ import '../theme/app_theme.dart';
 import '../widgets/update_available_dialog.dart';
 import '../widgets/view_hero_banner.dart';
 
-class SettingsView extends StatelessWidget {
+class SettingsView extends StatefulWidget {
   const SettingsView({super.key});
+
+  @override
+  State<SettingsView> createState() => _SettingsViewState();
+}
+
+class _SettingsViewState extends State<SettingsView> {
+  bool _isCheckingUpdate = false;
 
   @override
   Widget build(BuildContext context) {
@@ -26,17 +33,17 @@ class SettingsView extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Banner Section
-          const ViewHeroBanner(
+          ViewHeroBanner(
             tagIcon: LucideIcons.sliders_horizontal,
             tagLabel: 'CONFIGURATION & SYSTÈME',
             title: 'Paramètres & Stockage',
             subtitle: 'Personnalisez la lecture, le téléchargement automatique et le cache.',
             accentColor: AppTheme.primaryPink,
-            secondaryColor: Color(0xFFF43F5E),
-            tagTextColor: Color(0xFFF472B6),
+            secondaryColor: const Color(0xFFF43F5E),
+            tagTextColor: const Color(0xFFF472B6),
             trailing: Text(
               'v${AppUpdateService.currentVersion}',
-              style: TextStyle(
+              style: const TextStyle(
                 fontSize: 10,
                 color: AppTheme.textSecondary,
                 fontWeight: FontWeight.bold,
@@ -98,7 +105,7 @@ class SettingsView extends StatelessWidget {
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: const Icon(
-                        LucideIcons.trash_2,
+                        LucideIcons.trash,
                         color: AppTheme.accentRed,
                         size: 20,
                       ),
@@ -320,7 +327,7 @@ class SettingsView extends StatelessWidget {
               ),
               const Divider(color: Color(0x14FFFFFF), height: 1),
               InkWell(
-                onTap: () => _checkUpdateManually(context),
+                onTap: _isCheckingUpdate ? null : () => _checkUpdateManually(context),
                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
                 child: Padding(
                   padding: const EdgeInsets.all(16),
@@ -362,7 +369,17 @@ class SettingsView extends StatelessWidget {
                           ],
                         ),
                       ),
-                      const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
+                      if (_isCheckingUpdate)
+                        const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Color(0xFF34D399),
+                          ),
+                        )
+                      else
+                        const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
                     ],
                   ),
                 ),
@@ -375,20 +392,34 @@ class SettingsView extends StatelessWidget {
   }
 
   Future<void> _checkUpdateManually(BuildContext context) async {
-    final update = await AppUpdateService.instance.checkForUpdate(force: true);
-    if (!context.mounted) return;
-    if (update != null) {
-      await UpdateAvailableDialog.show(
-        context,
-        update,
-        persistDismissal: false,
-      );
-      return;
+    if (_isCheckingUpdate) return;
+    setState(() => _isCheckingUpdate = true);
+    try {
+      final result = await AppUpdateService.instance.checkForUpdateResult(force: true);
+      if (!context.mounted) return;
+      switch (result.status) {
+        case UpdateCheckStatus.updateAvailable:
+          await UpdateAvailableDialog.show(
+            context,
+            result.updateInfo!,
+            persistDismissal: false,
+          );
+        case UpdateCheckStatus.upToDate:
+          AppTheme.showToast(
+            context,
+            'Audio Pulse v${AppUpdateService.currentVersion} est à jour.',
+          );
+        case UpdateCheckStatus.failed:
+          AppTheme.showToast(
+            context,
+            'Impossible de vérifier les mises à jour pour le moment.',
+          );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isCheckingUpdate = false);
+      }
     }
-    AppTheme.showToast(
-      context,
-      'Audio Pulse v${AppUpdateService.currentVersion} est à jour.',
-    );
   }
 
   void _showPrivacyPolicySheet(BuildContext context) {
@@ -526,7 +557,7 @@ class SettingsView extends StatelessWidget {
         ),
         title: const Row(
           children: [
-            Icon(LucideIcons.trash_2, color: AppTheme.accentRed, size: 20),
+            Icon(LucideIcons.trash, color: AppTheme.accentRed, size: 20),
             SizedBox(width: 10),
             Text(
               'Vider les données ?',

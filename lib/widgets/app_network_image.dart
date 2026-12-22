@@ -28,7 +28,7 @@ class AppNetworkImage extends StatelessWidget {
       child: Center(
         child: fallbackIcon ??
             const Icon(
-              LucideIcons.music,
+              LucideIcons.eighth_notes,
               color: Color(0x40FFFFFF), // Blanc très transparent (mode fantôme)
               size: 24,
             ),

@@ -34,8 +34,8 @@ class YtInnertubeClient {
   final YtClientHealthTracker healthTracker;
   final HostResolver _hostResolver;
 
-  String? _cachedVisitorData;
-  DateTime _visitorDataFetchedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  final Map<String, ({String token, DateTime fetchedAt})>
+      _visitorDataByProfile = {};
 
   YtInnertubeClient({
     http.Client? httpClient,
@@ -71,77 +71,79 @@ class YtInnertubeClient {
     Object? lastError;
 
     for (final profile in candidates) {
-      try {
-        // Important : ne jamais injecter le visitorData d'un client (ex. ANDROID)
-        // dans un autre profil (ex. ANDROID_VR), sinon YouTube détecte une
-        // incohérence d'empreinte ("Sign in to confirm you're not a bot").
-        final visitorData = profile.requiresVisitorData
-            ? await _resolveVisitorData(timeout: timeout)
-            : null;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        final hadCachedVisitor =
+            profile.requiresVisitorData && _getFreshCachedVisitor(profile.id) != null;
+        try {
+          // Chaque profil possède son propre visitorData isolé : injecter un
+          // visitorData WEB dans VISIONOS provoque des HTTP 400 FAILED_PRECONDITION.
+          final visitorData = profile.requiresVisitorData
+              ? await _resolveVisitorData(
+                  profile,
+                  timeout: timeout,
+                  forceRefresh: attempt > 0,
+                )
+              : null;
 
-        final payload = <String, dynamic>{
-          'context': profile.buildContext(visitorData: visitorData),
-          'videoId': cleanId,
-          'contentCheckOk': true,
-          'racyCheckOk': true,
-        };
-
-        final json = await _postJson(
-          Uri.parse(profile.endpointUrl),
-          headers: profile.buildHeaders(visitorData: visitorData),
-          body: payload,
-          timeout: timeout,
-        );
-
-        final parsed = YtJsonParsers.parsePlayerResponse(
-          json,
-          clientId: profile.id,
-        );
-
-        if (parsed.manifest.isEmpty) {
-          healthTracker.recordFailure(profile.id);
-          lastError = ContentUnavailableException(
-            parsed.reason ??
-                'Aucun flux exploitable via ${profile.id} (${parsed.playabilityStatus}).',
+          final parsed = await _fetchParsedPlayerManifest(
+            profile: profile,
+            videoId: cleanId,
+            visitorData: visitorData,
+            timeout: timeout,
           );
-          continue;
-        }
 
-        if (verifyStreamReachability) {
-          // On sonde en priorité un flux MP4/M4A (itag 140) au-delà de 1 Mio lorsque
-          // le fichier dépasse 1.1 Mo, afin d'écarter immédiatement les clients bridés à 1 Mio.
-          final mp4Audio = parsed.manifest.audioOnly
-              .where((s) => s.container == YtStreamContainer.mp4)
-              .withHighestBitrateOrNull();
-          final probeStream = mp4Audio ??
-              parsed.manifest.audioOnly.withHighestBitrateOrNull() ??
-              parsed.manifest.muxed.withHighestBitrateOrNull();
-          if (probeStream != null) {
-            final probeOffset =
-                probeStream.totalBytes > 1100000 ? 1048576 : 0;
-            final reachable = await _probeStreamByte(
-              probeStream.url,
-              offset: probeOffset,
-              userAgent: profile.userAgent,
-              timeout: const Duration(seconds: 6),
-            );
-            if (!reachable) {
-              healthTracker.recordFailure(profile.id);
-              lastError = InvalidResponseException.status(403);
+          if (parsed.manifest.isEmpty) {
+            if (attempt == 0 && hadCachedVisitor) {
+              _visitorDataByProfile.remove(profile.id);
               continue;
             }
+            healthTracker.recordFailure(profile.id);
+            lastError = ContentUnavailableException(
+              parsed.reason ??
+                  'Aucun flux exploitable via ${profile.id} (${parsed.playabilityStatus}).',
+            );
+            break;
           }
-        }
 
-        healthTracker.recordSuccess(profile.id);
-        return parsed.manifest;
-      } catch (e) {
-        if (_shouldPenalizeProfile(e)) {
-          healthTracker.recordFailure(profile.id);
-        }
-        lastError = e;
-        if (kDebugMode) {
-          debugPrint('[YtInnertubeClient] Profil ${profile.id} en échec pour $cleanId: $e');
+          if (verifyStreamReachability) {
+            // Sonde > 1 Mio (`bytes=0-1310719`) : une sonde d'1 octet passe
+            // sur les clients bridés à 1 Mio sans PO Token, puis échoue en 403.
+            final probeStream =
+                parsed.manifest.audioOnly.withHighestBitrateOrNull() ??
+                parsed.manifest.muxed.withHighestBitrateOrNull();
+            if (probeStream != null) {
+              final reachable = await _probeStreamReachability(
+                probeStream.url,
+                totalBytes: probeStream.totalBytes,
+                userAgent: profile.userAgent,
+                timeout: const Duration(seconds: 6),
+              );
+              if (!reachable) {
+                healthTracker.recordFailure(profile.id);
+                lastError = InvalidResponseException.status(403);
+                break;
+              }
+            }
+          }
+
+          healthTracker.recordSuccess(profile.id);
+          return parsed.manifest;
+        } catch (e) {
+          if (attempt == 0 &&
+              hadCachedVisitor &&
+              e is InvalidResponseException &&
+              e.statusCode == 400) {
+            _visitorDataByProfile.remove(profile.id);
+            continue;
+          }
+          if (_shouldPenalizeProfile(e)) {
+            healthTracker.recordFailure(profile.id);
+          }
+          lastError = e;
+          if (kDebugMode) {
+            debugPrint('[YtInnertubeClient] Profil ${profile.id} en échec pour $cleanId: $e');
+          }
+          break;
         }
       }
     }
@@ -176,51 +178,64 @@ class YtInnertubeClient {
 
     var dnsValidatedForOrigin = false;
     var cursor = start;
+    var chunkRetries = 0;
+    const maxChunkRetries = 3;
+    final userAgent = _userAgentForStream(streamInfo);
 
     while (cursor < targetEnd) {
       final chunkEnd = math.min(cursor + maxChunkBytes, targetEnd);
-      final response = await NetworkGuard.getWithRedirects(
-        client: _httpClient,
-        uri: streamInfo.url,
-        headers: {
-          'Range': 'bytes=$cursor-${chunkEnd - 1}',
-          'User-Agent': BrowserHttpClient.userAgentFor(streamInfo.url),
-          'Accept': '*/*',
-        },
-        validate: (uri) async {
-          if (!YtClientProfiles.isAllowedMediaStreamUri(uri)) {
-            throw const SecurityValidationException(
-              'Redirection vers un domaine hors CDN média YouTube refusée.',
-            );
-          }
-          if (!dnsValidatedForOrigin || uri.host != streamInfo.url.host) {
-            await UrlSecurityPolicy.validatePublicDestination(
-              uri,
-              resolver: _hostResolver,
-            );
-            if (uri.host == streamInfo.url.host) {
-              dnsValidatedForOrigin = true;
+      try {
+        final response = await NetworkGuard.getWithRedirects(
+          client: _httpClient,
+          uri: streamInfo.url,
+          headers: {
+            'Range': 'bytes=$cursor-${chunkEnd - 1}',
+            'User-Agent': userAgent,
+            'Accept': '*/*',
+          },
+          validate: (uri) async {
+            if (!YtClientProfiles.isAllowedMediaStreamUri(uri)) {
+              throw const SecurityValidationException(
+                'Redirection vers un domaine hors CDN média YouTube refusée.',
+              );
             }
-          }
-        },
-        timeout: timeout,
-      );
+            if (!dnsValidatedForOrigin || uri.host != streamInfo.url.host) {
+              await UrlSecurityPolicy.validatePublicDestination(
+                uri,
+                resolver: _hostResolver,
+              );
+              if (uri.host == streamInfo.url.host) {
+                dnsValidatedForOrigin = true;
+              }
+            }
+          },
+          timeout: timeout,
+        );
 
-      if (response.statusCode != 200 && response.statusCode != 206) {
-        await response.stream.drain<void>().catchError((_) {});
-        throw InvalidResponseException.status(response.statusCode);
-      }
+        if (response.statusCode != 200 && response.statusCode != 206) {
+          await response.stream.drain<void>().catchError((_) {});
+          throw InvalidResponseException.status(response.statusCode);
+        }
 
-      var chunkReceived = 0;
-      await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
-        chunkReceived += chunk.length;
-        yield chunk;
-      }
+        var chunkReceived = 0;
+        await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
+          chunkReceived += chunk.length;
+          cursor += chunk.length;
+          yield chunk;
+        }
 
-      if (chunkReceived <= 0) {
-        throw const InvalidResponseException('Flux audio interrompu prématurément par le CDN.');
+        if (chunkReceived <= 0) {
+          throw const InvalidResponseException('Flux audio interrompu prématurément par le CDN.');
+        }
+        chunkRetries = 0;
+      } catch (e) {
+        if (NetworkGuard.isTransient(e) && chunkRetries < maxChunkRetries) {
+          chunkRetries++;
+          await Future<void>.delayed(Duration(milliseconds: 350 * chunkRetries));
+          continue;
+        }
+        rethrow;
       }
-      cursor += chunkReceived;
     }
   }
 
@@ -382,23 +397,66 @@ class YtInnertubeClient {
 
   // --- Couche transport interne ---
 
+  Future<({
+    YtStreamManifest manifest,
+    String playabilityStatus,
+    String? reason,
+  })> _fetchParsedPlayerManifest({
+    required YtClientProfile profile,
+    required String videoId,
+    required String? visitorData,
+    required Duration timeout,
+  }) async {
+    final payload = <String, dynamic>{
+      'context': profile.buildContext(visitorData: visitorData),
+      'videoId': videoId,
+      'contentCheckOk': true,
+      'racyCheckOk': true,
+    };
+
+    final json = await _postJson(
+      Uri.parse(profile.endpointUrl),
+      headers: profile.buildHeaders(visitorData: visitorData),
+      body: payload,
+      timeout: timeout,
+    );
+    _captureVisitorData(profile.id, json);
+
+    return YtJsonParsers.parsePlayerResponse(
+      json,
+      clientId: profile.id,
+    );
+  }
+
+  static String _userAgentForStream(YtStreamInfo streamInfo) {
+    if (streamInfo.clientId.isNotEmpty) {
+      for (final profile in YtClientProfiles.defaultPlayerProfiles) {
+        if (profile.id == streamInfo.clientId) {
+          return profile.userAgent;
+        }
+      }
+    }
+    return BrowserHttpClient.userAgentFor(streamInfo.url);
+  }
+
   Future<Map<String, dynamic>> _postWebEndpoint(
     String endpoint, {
     required Map<String, dynamic> body,
     required Duration timeout,
   }) async {
     const web = YtClientProfiles.web;
+    final webVisitor = _getFreshCachedVisitor(web.id);
     final uri = Uri.parse('${web.endpointUrl}/$endpoint?prettyPrint=false');
     final json = await _postJson(
       uri,
-      headers: web.buildHeaders(visitorData: _cachedVisitorData),
+      headers: web.buildHeaders(visitorData: webVisitor),
       body: {
-        'context': web.buildContext(visitorData: _cachedVisitorData),
+        'context': web.buildContext(visitorData: webVisitor),
         ...body,
       },
       timeout: timeout,
     );
-    _captureVisitorData(json);
+    _captureVisitorData(web.id, json);
     return json;
   }
 
@@ -442,61 +500,93 @@ class YtInnertubeClient {
     }
   }
 
-  Future<bool> _probeStreamByte(
+  Future<bool> _probeStreamReachability(
     Uri streamUri, {
-    int offset = 0,
+    required int totalBytes,
     required String userAgent,
     required Duration timeout,
   }) async {
     try {
+      final probeEnd = totalBytes > 1100000
+          ? math.min(totalBytes - 1, 1310719)
+          : (totalBytes > 0 ? totalBytes - 1 : 0);
       final req = http.Request('GET', streamUri)
         ..followRedirects = true
-        ..headers['Range'] = 'bytes=$offset-$offset'
+        ..headers['Range'] = 'bytes=0-$probeEnd'
         ..headers['User-Agent'] = userAgent
         ..headers['Accept'] = '*/*';
 
       final res = await _httpClient.send(req).timeout(timeout);
       final ok = res.statusCode == 200 || res.statusCode == 206;
-      await res.stream.drain<void>().catchError((_) {});
+      // Ferme immédiatement le flux après réception des en-têtes pour ne pas
+      // télécharger inutilement 1.25 Mo lors de la sonde.
+      final sub = res.stream.listen((_) {}, onError: (_) {});
+      await sub.cancel().catchError((_) {});
       return ok;
     } catch (_) {
       return false;
     }
   }
 
-  void _captureVisitorData(Map<String, dynamic> json) {
+  String? _getFreshCachedVisitor(String profileId) {
+    final entry = _visitorDataByProfile[profileId];
+    if (entry == null) return null;
+    if (DateTime.now().difference(entry.fetchedAt) >= _visitorDataTtl) {
+      _visitorDataByProfile.remove(profileId);
+      return null;
+    }
+    return entry.token;
+  }
+
+  void _captureVisitorData(String profileId, Map<String, dynamic> json) {
     final extracted = YtJsonParsers.extractVisitorDataFromResponse(json);
     if (extracted != null && extracted.isNotEmpty) {
-      _cachedVisitorData = extracted;
-      _visitorDataFetchedAt = DateTime.now();
+      _visitorDataByProfile[profileId] = (
+        token: extracted,
+        fetchedAt: DateTime.now(),
+      );
     }
   }
 
-  Future<String?> _resolveVisitorData({required Duration timeout}) async {
-    if (_cachedVisitorData != null &&
-        DateTime.now().difference(_visitorDataFetchedAt) < _visitorDataTtl) {
-      return _cachedVisitorData;
+  Future<String?> _resolveVisitorData(
+    YtClientProfile profile, {
+    required Duration timeout,
+    bool forceRefresh = false,
+  }) async {
+    if (!forceRefresh) {
+      final cached = _getFreshCachedVisitor(profile.id);
+      if (cached != null) return cached;
     }
 
-    // 1. Voie JSON propre : appel léger sur `guide` pour récupérer `responseContext.visitorData`
+    // 1. Voie JSON dédiée au profil : interroge `/youtubei/v1/guide` avec le
+    // contexte exact du client (ex. VISIONOS ou IOS) pour obtenir un visitorData
+    // exempt de flags d'expérimentation WEB incompatibles (zéro HTTP 400).
     try {
-      final guideJson = await _postWebEndpoint(
-        'guide',
-        body: const {},
+      final guideUri = Uri.parse(
+        '${YtClientProfiles.web.endpointUrl}/guide?prettyPrint=false',
+      );
+      final guideJson = await _postJson(
+        guideUri,
+        headers: profile.buildHeaders(),
+        body: {'context': profile.buildContext()},
         timeout: timeout,
       );
       final extracted = YtJsonParsers.extractVisitorDataFromResponse(guideJson);
       if (extracted != null && extracted.isNotEmpty) {
+        _visitorDataByProfile[profile.id] = (
+          token: extracted,
+          fetchedAt: DateTime.now(),
+        );
         return extracted;
       }
     } catch (_) {}
 
-    // 2. Fallback sur `/sw.js_data` avec recherche tolérante aux changements d'index
+    // 2. Fallback sur `/sw.js_data` avec le User-Agent propre au profil
     try {
       final req = http.Request(
         'GET',
         Uri.parse('https://www.youtube.com/sw.js_data'),
-      )..headers['User-Agent'] = YtClientProfiles.ios.userAgent;
+      )..headers['User-Agent'] = profile.userAgent;
       final res = await _httpClient.send(req).timeout(timeout);
       if (res.statusCode == 200) {
         final bytes =
@@ -505,23 +595,29 @@ class YtInnertubeClient {
         if (raw.startsWith(")]}'")) {
           raw = raw.substring(4);
         }
-        final match = RegExp(r'"(Cgt[a-zA-Z0-9_-]{8,}[^"]*)"').firstMatch(raw);
+        final match = RegExp(r'"(Cgt[a-zA-Z0-9_%+/=-]{8,})"').firstMatch(raw);
         if (match != null) {
-          _cachedVisitorData = match.group(1);
-          _visitorDataFetchedAt = DateTime.now();
-          return _cachedVisitorData;
+          final token = match.group(1)!;
+          _visitorDataByProfile[profile.id] = (
+            token: token,
+            fetchedAt: DateTime.now(),
+          );
+          return token;
         }
       } else {
         await res.stream.drain<void>().catchError((_) {});
       }
     } catch (_) {}
 
-    return _cachedVisitorData;
+    return _visitorDataByProfile[profile.id]?.token;
   }
 
   bool _shouldPenalizeProfile(Object error) {
-    // Une coupure Wi-Fi globale ne doit pas mettre un profil en quarantaine ;
-    // en revanche un 403, une réponse invalide ou un contenu refusé sur ce client oui.
-    return error is! NetworkUnavailableException;
+    // Une coupure réseau ou un timeout mobile transitoire ne doit pas mettre un
+    // profil sain en quarantaine ; en revanche un 403, une réponse invalide ou
+    // un contenu refusé sur ce client oui.
+    return error is! NetworkUnavailableException &&
+        error is! NetworkTimeoutException &&
+        error is! TimeoutException;
   }
 }

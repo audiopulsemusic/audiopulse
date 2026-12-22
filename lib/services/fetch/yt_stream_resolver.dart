@@ -320,6 +320,12 @@ class YtStreamResolver {
     _streamInfoInFlight.clear();
   }
 
+  void _evictCachedStream(String videoId) {
+    _resolvedStreamUrls.remove(videoId);
+    _resolvedStreamTimes.remove(videoId);
+    _streamInfoCache.remove(videoId);
+  }
+
   /// Returns true only for HTTPS URLs whose host is not a local/private/internal
   /// address, to mitigate SSRF and traffic-in-cleartext risks.
   static bool isSafeStreamUrl(String url) {
@@ -833,16 +839,13 @@ class YtStreamResolver {
         if (contentType.isNotEmpty && !isAllowedAudioContentType(contentType)) return null;
         declaredBytes = res.contentLength ?? 0;
         if (declaredBytes > maxBytes) return null;
-        await for (final chunk in res.stream.timeout(const Duration(seconds: 30))) {
-          receivedBytes += chunk.length;
-          if (receivedBytes > maxBytes) {
-            throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
-          }
-          sink.add(chunk);
-          if (declaredBytes > 0 && onProgress != null) {
-            onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
-          }
-        }
+        receivedBytes = await _writeStreamToSink(
+          res.stream.timeout(const Duration(seconds: 30)),
+          sink,
+          maxBytes: maxBytes,
+          declaredBytes: declaredBytes,
+          onProgress: onProgress,
+        );
       } else {
         if (videoId == null) return null;
         YtStreamManifest? manifest;
@@ -890,17 +893,15 @@ class YtStreamResolver {
               if (kDebugMode) {
                 debugPrint('[StreamResolver] 📥 Téléchargement flux (${candidate.clientId}): ${candidate.container.name} | Audio: $kbps kbps | Tag: ${candidate.tag}');
               }
-              final audioByteStream = _ytClient.openByteStream(candidate);
-              await for (final List<int> chunk in audioByteStream.timeout(const Duration(seconds: 45))) {
-                receivedBytes += chunk.length;
-                if (receivedBytes > maxBytes) {
-                  throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
-                }
-                sink!.add(chunk);
-                if (declaredBytes > 0 && onProgress != null) {
-                  onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
-                }
-              }
+              receivedBytes = await _writeStreamToSink(
+                _ytClient
+                    .openByteStream(candidate, maxChunkBytes: 512 * 1024)
+                    .timeout(const Duration(seconds: 45)),
+                sink!,
+                maxBytes: maxBytes,
+                declaredBytes: declaredBytes,
+                onProgress: onProgress,
+              );
               if (receivedBytes > 0 && (declaredBytes == 0 || receivedBytes == declaredBytes)) {
                 resolvedDownloadKbps = kbps;
                 downloadedFromManifest = true;
@@ -911,6 +912,13 @@ class YtStreamResolver {
               if (kDebugMode) {
                 debugPrint('[StreamResolver] ⚠️ Échec flux tag ${candidate.tag} pour $videoId, tentative fallback: $e');
               }
+              if (e is InvalidResponseException && e.statusCode == 403) {
+                if (candidate.clientId.isNotEmpty) {
+                  _ytClient.healthTracker.recordFailure(candidate.clientId);
+                }
+                _evictCachedStream(videoId);
+                break;
+              }
             }
           }
         }
@@ -918,40 +926,25 @@ class YtStreamResolver {
         if (!downloadedFromManifest) {
           if (receivedBytes > 0) {
             await sink?.close();
+            if (await tmpFile.exists()) await tmpFile.delete();
             sink = tmpFile.openWrite();
             receivedBytes = 0;
           }
           final fallbackInfo = await getAudioStreamInfo(videoId);
-          final streamUrl = fallbackInfo?.url.toString() ?? await getAudioStreamUrl(videoId);
-          if (streamUrl == null || !isSafeStreamUrl(streamUrl)) return null;
-          if (fallbackInfo != null) {
-            resolvedDownloadKbps = extractTrueAudioBitrateKbps(fallbackInfo);
+          if (fallbackInfo == null || fallbackInfo.totalBytes > maxBytes) {
+            return null;
           }
-
-          final streamUri = Uri.parse(streamUrl);
-          final res = await NetworkGuard.getWithRedirects(
-            client: _browserClient,
-            uri: streamUri,
-            headers: {
-              'Range': 'bytes=0-',
-              'User-Agent': BrowserHttpClient.userAgentFor(streamUri),
-            },
-            validate: UrlSecurityPolicy.validatePublicDestination,
-            timeout: const Duration(seconds: 15),
+          declaredBytes = fallbackInfo.totalBytes;
+          resolvedDownloadKbps = extractTrueAudioBitrateKbps(fallbackInfo);
+          receivedBytes = await _writeStreamToSink(
+            _ytClient
+                .openByteStream(fallbackInfo, maxChunkBytes: 512 * 1024)
+                .timeout(const Duration(seconds: 45)),
+            sink!,
+            maxBytes: maxBytes,
+            declaredBytes: declaredBytes,
+            onProgress: onProgress,
           );
-          if (res.statusCode != 200 && res.statusCode != 206) return null;
-          declaredBytes = res.contentLength ?? 0;
-          if (declaredBytes > maxBytes) return null;
-          await for (final List<int> chunk in res.stream.timeout(const Duration(seconds: 30))) {
-            receivedBytes += chunk.length;
-            if (receivedBytes > maxBytes) {
-              throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
-            }
-            sink!.add(chunk);
-            if (declaredBytes > 0 && onProgress != null) {
-              onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
-            }
-          }
         }
       }
 
@@ -1007,6 +1000,28 @@ class YtStreamResolver {
         } catch (_) {}
       }
     }
+  }
+
+  /// Écrit un flux d'octets dans [sink] en bornant la taille maximale et en publiant la progression.
+  static Future<int> _writeStreamToSink(
+    Stream<List<int>> byteStream,
+    IOSink sink, {
+    required int maxBytes,
+    required int declaredBytes,
+    void Function(double progress)? onProgress,
+  }) async {
+    var receivedBytes = 0;
+    await for (final chunk in byteStream) {
+      receivedBytes += chunk.length;
+      if (receivedBytes > maxBytes) {
+        throw const DownloadException('Téléchargement interrompu : taille maximale dépassée.');
+      }
+      sink.add(chunk);
+      if (declaredBytes > 0 && onProgress != null) {
+        onProgress((receivedBytes / declaredBytes).clamp(0.0, 1.0));
+      }
+    }
+    return receivedBytes;
   }
 
   /// Lit les premiers octets d'un fichier pour en détecter le format.

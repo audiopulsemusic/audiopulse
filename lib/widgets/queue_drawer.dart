@@ -11,25 +11,9 @@ import 'track_tile.dart';
 class QueueDrawer extends StatelessWidget {
   const QueueDrawer({super.key});
 
-  String _formatTotalDuration(List<Track> queue) {
-    final totalSeconds = queue.fold<int>(0, (sum, t) => sum + t.duration);
-    if (totalSeconds <= 0) return '0 min';
-    final mins = totalSeconds ~/ 60;
-    final hrs = mins ~/ 60;
-    final remMins = mins % 60;
-    if (hrs > 0) {
-      return '$hrs h $remMins min';
-    }
-    return '$mins min';
-  }
-
   @override
   Widget build(BuildContext context) {
     final isOpen = context.select<AudioProvider, bool>((a) => a.isQueueOpen);
-    final queue = context.select<AudioProvider, List<Track>>((a) => a.queue);
-    final currentTrack = context.select<AudioProvider, Track?>((a) => a.currentTrack);
-    final currentIndex = context.select<AudioProvider, int>((a) => a.queueIndex);
-    final isPlaying = context.select<AudioProvider, bool>((a) => a.isPlaying);
 
     final screenWidth = MediaQuery.of(context).size.width;
     final isMobile = screenWidth < 600;
@@ -85,7 +69,56 @@ class QueueDrawer extends StatelessWidget {
                     ],
                   ),
                   child: SafeArea(
-                    child: Column(
+                    child: QueueStageContent(
+                      showDragIndicator: isMobile,
+                      onClose: () => context.read<AudioProvider>().setIsQueueOpen(false),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Contenu réutilisable de la file d'attente (utilisé par `QueueDrawer` et `FullScreenPlayer`).
+class QueueStageContent extends StatelessWidget {
+  final VoidCallback? onClose;
+  final bool showCloseButton;
+  final bool showBottomBar;
+  final bool showDragIndicator;
+
+  const QueueStageContent({
+    super.key,
+    this.onClose,
+    this.showCloseButton = true,
+    this.showBottomBar = true,
+    this.showDragIndicator = false,
+  });
+
+  String _formatTotalDuration(List<Track> queue) {
+    final totalSeconds = queue.fold<int>(0, (sum, t) => sum + t.duration);
+    if (totalSeconds <= 0) return '0 min';
+    final mins = totalSeconds ~/ 60;
+    final hrs = mins ~/ 60;
+    final remMins = mins % 60;
+    if (hrs > 0) {
+      return '$hrs h $remMins min';
+    }
+    return '$mins min';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final queue = context.select<AudioProvider, List<Track>>((a) => a.queue);
+    final currentTrack = context.select<AudioProvider, Track?>((a) => a.currentTrack);
+    final currentIndex = context.select<AudioProvider, int>((a) => a.queueIndex);
+    final isPlaying = context.select<AudioProvider, bool>((a) => a.isPlaying);
+
+    return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         // Top Navigation & Header
@@ -95,7 +128,7 @@ class QueueDrawer extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               // Drag Indicator for mobile
-                              if (isMobile)
+                              if (showDragIndicator)
                                 Center(
                                   child: Container(
                                     margin: const EdgeInsets.only(bottom: 10),
@@ -160,8 +193,7 @@ class QueueDrawer extends StatelessWidget {
                                         IconButton(
                                           visualDensity: VisualDensity.compact,
                                           onPressed: () {
-                                            final shuffled = List<Track>.from(queue)..shuffle();
-                                            context.read<AudioProvider>().playTrack(shuffled.first, shuffled);
+                                            context.read<AudioProvider>().shuffleQueueKeepCurrent();
                                           },
                                           tooltip: 'Mélanger la file',
                                           icon: const Icon(LucideIcons.shuffle, size: 17, color: AppTheme.textSecondary),
@@ -170,15 +202,16 @@ class QueueDrawer extends StatelessWidget {
                                           visualDensity: VisualDensity.compact,
                                           onPressed: () => context.read<AudioProvider>().clearQueue(),
                                           tooltip: 'Vider la file',
-                                          icon: const Icon(LucideIcons.trash_2, size: 17, color: Colors.redAccent),
+                                          icon: const Icon(LucideIcons.trash, size: 17, color: Colors.redAccent),
                                         ),
                                       ],
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        onPressed: () => context.read<AudioProvider>().setIsQueueOpen(false),
-                                        tooltip: 'Fermer',
-                                        icon: const Icon(LucideIcons.x, size: 20, color: Colors.white70),
-                                      ),
+                                      if (showCloseButton && onClose != null)
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: onClose,
+                                          tooltip: 'Fermer',
+                                          icon: const Icon(LucideIcons.x, size: 20, color: Colors.white70),
+                                        ),
                                     ],
                                   ),
                                 ],
@@ -224,6 +257,7 @@ class QueueDrawer extends StatelessWidget {
                                     shadowColor: Colors.transparent,
                                   ),
                                   child: ReorderableListView.builder(
+                                    buildDefaultDragHandles: false,
                                     physics: const BouncingScrollPhysics(),
                                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                                     itemCount: queue.length,
@@ -350,7 +384,7 @@ class QueueDrawer extends StatelessWidget {
                         ),
 
                         // Bottom Bar
-                        if (queue.isNotEmpty) ...[
+                        if (showBottomBar && queue.isNotEmpty) ...[
                           const Divider(color: Color(0x1FFFFFFF), height: 1),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -361,31 +395,24 @@ class QueueDrawer extends StatelessWidget {
                                   '${queue.length} titres • ${_formatTotalDuration(queue)}',
                                   style: const TextStyle(fontSize: 11, color: AppTheme.textMuted),
                                 ),
-                                ElevatedButton(
-                                  onPressed: () => context.read<AudioProvider>().setIsQueueOpen(false),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: const Color(0x26FFFFFF),
-                                    foregroundColor: Colors.white,
-                                    elevation: 0,
-                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                if (onClose != null)
+                                  ElevatedButton(
+                                    onPressed: onClose,
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: const Color(0x26FFFFFF),
+                                      foregroundColor: Colors.white,
+                                      elevation: 0,
+                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                    ),
+                                    child: const Text('Fermer', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                                   ),
-                                  child: const Text('Fermer', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                                ),
                               ],
                             ),
                           ),
                         ],
                       ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
+                    );
   }
 }
 

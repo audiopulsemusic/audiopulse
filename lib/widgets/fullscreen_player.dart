@@ -8,6 +8,7 @@ import '../services/local_artwork_service.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
 import 'album_playlist_stage.dart';
+import 'queue_drawer.dart';
 import 'track_metadata_badges.dart';
 
 class FullScreenPlayer extends StatefulWidget {
@@ -26,6 +27,8 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
   // État local de défilement fluide (zéro-latence à 60/120 FPS)
   bool _isDraggingScrubber = false;
   double _dragProgress = 0.0;
+  // 0 = Album, 1 = File d'attente (Page 1 du PageView)
+  int _secondaryPageMode = 0;
 
   @override
   void dispose() {
@@ -180,12 +183,12 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
             ),
           ),
 
-          // Vertical PageView to slide down to album playlist
+          // Vertical PageView to slide down to album playlist or queue
           PageView(
             controller: _pageController,
             scrollDirection: Axis.vertical,
             onPageChanged: (index) {
-              if (index == 1) {
+              if (index == 1 && _secondaryPageMode == 0) {
                 audio.loadAlbumTracks(track);
               }
             },
@@ -203,20 +206,64 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                 repeatMode: repeatMode,
               ),
 
-              // Page 1: Album Playlist & Tracks List (Unified Component)
-              AlbumPlaylistStage(
-                title: track.album.isNotEmpty ? track.album : track.title,
-                artist: track.artist,
-                coverUrl: effectiveCover,
-                genre: track.genre,
-                ambientColor: dynamicAccentColor,
-                closeLabel: 'Glisser vers le bas pour revenir au lecteur',
-                onClose: () => _pageController.animateToPage(
-                  0,
-                  duration: const Duration(milliseconds: 400),
-                  curve: Curves.easeInOutCubic,
+              // Page 1: Album Playlist or Queue on the same stage base
+              if (_secondaryPageMode == 0)
+                AlbumPlaylistStage(
+                  title: track.album.isNotEmpty ? track.album : track.title,
+                  artist: track.artist,
+                  coverUrl: effectiveCover,
+                  genre: track.genre,
+                  ambientColor: dynamicAccentColor,
+                  closeLabel: 'Glisser vers le bas pour revenir au lecteur',
+                  onClose: () => _pageController.animateToPage(
+                    0,
+                    duration: const Duration(milliseconds: 400),
+                    curve: Curves.easeInOutCubic,
+                  ),
+                )
+              else
+                SafeArea(
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 14, bottom: 8),
+                        child: InkWell(
+                          onTap: () => _pageController.animateToPage(
+                            0,
+                            duration: const Duration(milliseconds: 400),
+                            curve: Curves.easeInOutCubic,
+                          ),
+                          child: Column(
+                            children: [
+                              Icon(
+                                LucideIcons.chevron_down,
+                                size: 16,
+                                color: dynamicAccentColor.withValues(alpha: 0.8),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Glisser vers le bas pour revenir au lecteur',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppTheme.textMuted,
+                                  letterSpacing: 1.1,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const Expanded(
+                        child: QueueStageContent(
+                          showCloseButton: false,
+                          showBottomBar: false,
+                          showDragIndicator: false,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
             ],
           ),
         ],
@@ -288,22 +335,6 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                             ],
                           ),
                         ),
-                      ),
-
-                      // Queue Button
-                      IconButton(
-                        onPressed: () => audio.setIsQueueOpen(true),
-                        tooltip: 'File d’attente',
-                        style: IconButton.styleFrom(
-                          backgroundColor: const Color(0x2AFFFFFF),
-                          hoverColor: const Color(0x4DFFFFFF),
-                          padding: const EdgeInsets.all(10),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            side: const BorderSide(color: Color(0x33FFFFFF)),
-                          ),
-                        ),
-                        icon: const Icon(LucideIcons.list_music, color: Colors.white, size: 20),
                       ),
                     ],
                   ),
@@ -449,13 +480,14 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                       const Divider(color: Color(0x1AFFFFFF), height: 1),
                       const SizedBox(height: 12),
 
-                      // 2. Merged Actions: [ Afficher l'album ] & [ Téléchargement hors-ligne ]
+                      // 2. Merged Actions: [ Album ] & [ File d'attente ] & [ Téléchargement hors-ligne ]
                       Row(
                         children: [
                           // Afficher l'album
                           Expanded(
                             child: InkWell(
                               onTap: () {
+                                setState(() => _secondaryPageMode = 0);
                                 audio.loadAlbumTracks(track);
                                 _pageController.animateToPage(
                                   1,
@@ -465,7 +497,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                               },
                               borderRadius: BorderRadius.circular(16),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
                                 decoration: BoxDecoration(
                                   color: const Color(0x1FFFFFFF),
                                   borderRadius: BorderRadius.circular(16),
@@ -475,10 +507,10 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   children: [
                                     Icon(LucideIcons.disc, size: 14, color: AppTheme.accentEmerald),
-                                    SizedBox(width: 6),
+                                    SizedBox(width: 5),
                                     Flexible(
                                       child: Text(
-                                        'Afficher l\'album',
+                                        'Album',
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
@@ -488,23 +520,65 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                                         overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
-                                    SizedBox(width: 4),
-                                    Icon(LucideIcons.chevron_down, size: 13, color: AppTheme.textMuted),
                                   ],
                                 ),
                               ),
                             ),
                           ),
 
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
+
+                          // File d'attente
+                          Expanded(
+                            child: InkWell(
+                              onTap: () {
+                                setState(() => _secondaryPageMode = 1);
+                                _pageController.animateToPage(
+                                  1,
+                                  duration: const Duration(milliseconds: 380),
+                                  curve: Curves.easeInOutCubic,
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(16),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x1FFFFFFF),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(color: const Color(0x2EFFFFFF)),
+                                ),
+                                child: const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(LucideIcons.list_music, size: 14, color: Colors.white70),
+                                    SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        'File d\'attente',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          const SizedBox(width: 8),
 
                           // Téléchargement hors-ligne
                           Expanded(
                             child: InkWell(
-                              onTap: () => audio.toggleDownload(track.id),
+                              onTap: () => audio.toggleDownload(track.id, track),
                               borderRadius: BorderRadius.circular(16),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
                                 decoration: BoxDecoration(
                                   color: track.isDownloaded
                                       ? const Color(0x2210B981)
@@ -526,10 +600,10 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
                                           ? AppTheme.accentEmerald
                                           : AppTheme.textSecondary,
                                     ),
-                                    const SizedBox(width: 6),
+                                    const SizedBox(width: 5),
                                     Flexible(
                                       child: Text(
-                                        track.isDownloaded ? 'Téléchargé' : 'Téléchargement',
+                                        track.isDownloaded ? 'Téléchargé' : 'Télécharger',
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.bold,

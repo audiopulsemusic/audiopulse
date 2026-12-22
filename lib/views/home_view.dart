@@ -14,6 +14,7 @@ import '../widgets/track_tile.dart';
 import '../widgets/view_hero_banner.dart';
 import '../services/database_service.dart';
 import '../services/audio_fetch_service.dart';
+import '../services/fuzzy_matcher.dart';
 import '../services/local_artwork_service.dart';
 
 class _LibraryAlbumItem {
@@ -56,6 +57,27 @@ class _LibraryAlbumItem {
 class HomeView extends StatefulWidget {
   const HomeView({super.key});
 
+  static int _librarySortBucket(String normalized) {
+    if (normalized.isEmpty) return 3;
+    final code = normalized.codeUnitAt(0);
+    if (code >= 0x61 && code <= 0x7A) return 0; // a-z
+    if (code >= 0x30 && code <= 0x39) return 1; // 0-9
+    return 2; // #, ', (, etc.
+  }
+
+  /// Trie la bibliothèque dans l'ordre : Lettres (A..Z) -> Chiffres (0..9) -> Symboles (#, ', ...).
+  @visibleForTesting
+  static int compareLibraryLabels(String a, String b) {
+    final normA = FuzzyMatcher.stripAccents(a.trim());
+    final normB = FuzzyMatcher.stripAccents(b.trim());
+    final bucketA = _librarySortBucket(normA);
+    final bucketB = _librarySortBucket(normB);
+    if (bucketA != bucketB) return bucketA.compareTo(bucketB);
+    final cmp = normA.compareTo(normB);
+    if (cmp != 0) return cmp;
+    return a.toLowerCase().compareTo(b.toLowerCase());
+  }
+
   @override
   State<HomeView> createState() => _HomeViewState();
 }
@@ -88,7 +110,7 @@ class _HomeViewState extends State<HomeView> {
               t.artist.toLowerCase().contains(q) ||
               t.album.toLowerCase().contains(q);
         }).toList()..sort(
-          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+          (a, b) => HomeView.compareLibraryLabels(a.title, b.title),
         );
 
     final Map<String, ({String artistId, String avatarUrl, List<Track> tracks})>
@@ -118,7 +140,7 @@ class _HomeViewState extends State<HomeView> {
       }
     }
     final sortedArtistNames = artistGroups.keys.toList()
-      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      ..sort(HomeView.compareLibraryLabels);
 
     final Map<String, _LibraryAlbumItem> albumGroups = {};
     for (final track in filteredTracks) {
@@ -164,7 +186,7 @@ class _HomeViewState extends State<HomeView> {
       }
     }
     final sortedAlbums = albumGroups.values.toList()
-      ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+      ..sort((a, b) => HomeView.compareLibraryLabels(a.title, b.title));
 
     _cachedFilteredTracks = filteredTracks;
     _cachedArtistGroups = artistGroups;
@@ -289,7 +311,7 @@ class _HomeViewState extends State<HomeView> {
                 children: [
                   _buildFilterChip(
                     label: 'Morceaux (${filteredTracks.length})',
-                    icon: LucideIcons.music,
+                    icon: LucideIcons.eighth_notes,
                     keyName: 'tracks',
                   ),
                   const SizedBox(width: 8),
@@ -324,7 +346,7 @@ class _HomeViewState extends State<HomeView> {
                 child: Column(
                   children: [
                     Icon(
-                      _searchQuery.isEmpty ? LucideIcons.music_2 : LucideIcons.search_x,
+                      _searchQuery.isEmpty ? LucideIcons.eighth_note : LucideIcons.search_x,
                       size: 36,
                       color: _searchQuery.isEmpty
                           ? AppTheme.textMuted.withValues(alpha: 0.5)
@@ -517,11 +539,9 @@ class _HomeViewState extends State<HomeView> {
               children: [
                 IconButton(
                   onPressed: () {
-                    final shuffled = List<Track>.from(tracksToPlay)..shuffle();
-                    if (shuffled.isNotEmpty) {
-                      context.read<AudioProvider>().playTrack(
-                        shuffled.first,
-                        shuffled,
+                    if (tracksToPlay.isNotEmpty) {
+                      context.read<AudioProvider>().playShuffledAfterCurrent(
+                        tracksToPlay,
                       );
                     }
                   },
