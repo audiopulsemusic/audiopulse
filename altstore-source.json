@@ -1,10 +1,14 @@
 {
   "name": "Audio Pulse",
+  "identifier": "com.audiopulse.source",
   "subtitle": "Lecteur musical moderne, fluide et sans publicité",
-  "description": "Source officielle d'Audio Pulse pour les mises à jour automatiques via AltStore et SideStore.",
+  "description": "Source officielle d'Audio Pulse pour les mises à jour automatiques via SideStore et AltStore.",
   "iconURL": "https://raw.githubusercontent.com/audiopulsemusic/audiopulse/main/assets/icon/app_icon.png",
   "website": "https://github.com/audiopulsemusic/audiopulse",
   "tintColor": "#0D0D0F",
+  "featuredApps": [
+    "com.audiopulse.audiopulseFlutter"
+  ],
   "apps": [
     {
       "name": "Audio Pulse",
@@ -15,6 +19,13 @@
       "iconURL": "https://raw.githubusercontent.com/audiopulsemusic/audiopulse/main/assets/icon/app_icon.png",
       "tintColor": "#0D0D0F",
       "category": "music",
+      "beta": false,
+      "screenshotURLs": [],
+      "version": "2.0.1",
+      "versionDate": "2026-12-26",
+      "versionDescription": "Mises à jour intégrées dans l'application, support SideStore/AltStore et indicateur de version disponible dans les Paramètres.",
+      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.1/AudioPulse.ipa",
+      "size": 14959481,
       "versions": [
         {
           "version": "2.0.1",
@@ -22,15 +33,8 @@
           "date": "2026-12-26",
           "size": 14959481,
           "sha256": "e3728fe2a5eb3dffe0d06981e8fe457fe783012b0c2953460de0a3d767a1b456",
-          "localizedDescription": "Mises à jour intégrées dans l'application (téléchargement avec progression, vérification SHA-256 et installation directe sur Android), intégration SideStore/AltStore sur iOS et indicateur de version disponible dans les Paramètres.",
+          "localizedDescription": "Mises à jour intégrées dans l'application, support SideStore/AltStore et indicateur de version disponible dans les Paramètres.",
           "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.1/AudioPulse.ipa"
-        },
-        {
-          "version": "2.0.0",
-          "buildVersion": "8",
-          "date": "2026-12-26",
-          "localizedDescription": "Verre mat/transparent dynamique, sobriété réseau, mode Ghost et vue artiste.",
-          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.0/AudioPulse.ipa"
         }
       ],
       "appPermissions": {
@@ -40,5 +44,7 @@
         }
       }
     }
-  ]
+  ],
+  "news": [],
+  "userInfo": {}
 }

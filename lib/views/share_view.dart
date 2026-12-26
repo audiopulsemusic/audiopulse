@@ -9,10 +9,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_view.dart';
 import '../providers/audio_provider.dart';
+import '../services/app_update_service.dart';
+import '../services/network/url_security_policy.dart';
 import '../theme/app_theme.dart';
 import '../widgets/view_hero_banner.dart';
 
 enum SharePlatform { ios, android }
+
+enum IosShareMode { sideStore, altStore, ipaDirect }
 
 class ShareView extends StatefulWidget {
   const ShareView({super.key});
@@ -25,10 +29,16 @@ class _ShareViewState extends State<ShareView> {
   static const MethodChannel _brightnessChannel = MethodChannel('com.audiopulse/media_scraper');
 
   SharePlatform _selectedPlatform = SharePlatform.ios;
+  IosShareMode _iosShareMode = IosShareMode.sideStore;
+
+  static const String _defaultIosUrl =
+      'https://github.com/audiopulsemusic/audiopulse/releases/latest/download/AudioPulse.ipa';
+  static const String _defaultAndroidUrl =
+      'https://github.com/audiopulsemusic/audiopulse/releases/latest/download/app-arm64-v8a-release.apk';
 
   // Liens officiels de téléchargement direct GitHub Releases
-  String _iosUrl = 'https://github.com/audiopulsemusic/audiopulse/releases/latest/download/AudioPulse.ipa';
-  String _androidUrl = 'https://github.com/audiopulsemusic/audiopulse/releases/latest/download/app-arm64-v8a-release.apk';
+  String _iosUrl = _defaultIosUrl;
+  String _androidUrl = _defaultAndroidUrl;
 
   bool _wasActive = false;
 
@@ -48,21 +58,42 @@ class _ShareViewState extends State<ShareView> {
       final savedAndroid = prefs.getString('share_url_android');
       if (mounted) {
         setState(() {
-          if (savedIos != null && savedIos.isNotEmpty) _iosUrl = savedIos;
-          if (savedAndroid != null && savedAndroid.isNotEmpty) _androidUrl = savedAndroid;
+          if (savedIos != null && UrlSecurityPolicy.isSafePublicHttps(savedIos)) {
+            _iosUrl = savedIos;
+          }
+          if (savedAndroid != null && UrlSecurityPolicy.isSafePublicHttps(savedAndroid)) {
+            _androidUrl = savedAndroid;
+          }
         });
       }
     } catch (_) {}
   }
 
   Future<void> _saveCustomUrl(SharePlatform platform, String url) async {
+    if (!UrlSecurityPolicy.isSafePublicHttps(url)) {
+      if (mounted) {
+        AppTheme.showToast(
+          context,
+          'Lien invalide : veuillez saisir une URL publique sécurisée (https://).',
+        );
+      }
+      return;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       if (platform == SharePlatform.ios) {
-        await prefs.setString('share_url_ios', url);
+        if (url == _defaultIosUrl) {
+          await prefs.remove('share_url_ios');
+        } else {
+          await prefs.setString('share_url_ios', url);
+        }
         setState(() => _iosUrl = url);
       } else {
-        await prefs.setString('share_url_android', url);
+        if (url == _defaultAndroidUrl) {
+          await prefs.remove('share_url_android');
+        } else {
+          await prefs.setString('share_url_android', url);
+        }
         setState(() => _androidUrl = url);
       }
     } catch (_) {}
@@ -107,20 +138,44 @@ class _ShareViewState extends State<ShareView> {
     super.dispose();
   }
 
-  String get _currentUrl => _selectedPlatform == SharePlatform.ios ? _iosUrl : _androidUrl;
+  String get _currentUrl {
+    if (_selectedPlatform == SharePlatform.android) return _androidUrl;
+    switch (_iosShareMode) {
+      case IosShareMode.sideStore:
+        return AppUpdateService.buildSideStoreAddSourceUri().toString();
+      case IosShareMode.altStore:
+        return AppUpdateService.buildAltStoreAddSourceUri().toString();
+      case IosShareMode.ipaDirect:
+        return _iosUrl;
+    }
+  }
+
+  String get _copyableUrl {
+    if (_selectedPlatform == SharePlatform.ios &&
+        _iosShareMode != IosShareMode.ipaDirect) {
+      return AppUpdateService.altStoreSourceUri.toString();
+    }
+    return _currentUrl;
+  }
 
   Future<void> _copyCurrentUrl() async {
-    await Clipboard.setData(ClipboardData(text: _currentUrl));
+    await Clipboard.setData(ClipboardData(text: _copyableUrl));
     if (!mounted) return;
-    AppTheme.showToast(
-      context,
-      'Lien ${_selectedPlatform == SharePlatform.ios ? "iOS" : "Android"} copié dans le presse-papier !',
-    );
+    final label = _selectedPlatform == SharePlatform.android
+        ? 'Lien Android copié dans le presse-papier !'
+        : (_iosShareMode == IosShareMode.ipaDirect
+            ? 'Lien .ipa iOS copié dans le presse-papier !'
+            : 'URL de la source SideStore/AltStore copiée !');
+    AppTheme.showToast(context, label);
   }
 
   Future<void> _showEditUrlDialog() async {
-    final controller = TextEditingController(text: _currentUrl);
-    final platformName = _selectedPlatform == SharePlatform.ios ? 'iOS' : 'Android';
+    final editingUrl =
+        _selectedPlatform == SharePlatform.ios ? _iosUrl : _androidUrl;
+    final controller = TextEditingController(text: editingUrl);
+    final platformName = _selectedPlatform == SharePlatform.ios ? 'iOS (.ipa)' : 'Android';
+    final defaultUrl =
+        _selectedPlatform == SharePlatform.ios ? _defaultIosUrl : _defaultAndroidUrl;
 
     final newUrl = await showDialog<String>(
       context: context,
@@ -170,6 +225,10 @@ class _ShareViewState extends State<ShareView> {
           ],
         ),
         actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, defaultUrl),
+            child: const Text('Réinitialiser', style: TextStyle(color: AppTheme.textSecondary)),
+          ),
           TextButton(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Annuler', style: TextStyle(color: Colors.white60)),
@@ -321,7 +380,12 @@ class _ShareViewState extends State<ShareView> {
               ),
             ),
 
-            const SizedBox(height: 20),
+            const SizedBox(height: 14),
+
+            if (isIos) ...[
+              _buildIosModeSelector(),
+              const SizedBox(height: 14),
+            ],
 
             // Carte principale du QR Code
             Container(
@@ -354,9 +418,9 @@ class _ShareViewState extends State<ShareView> {
                   ),
                   const SizedBox(height: 20),
 
-                  // QR Code Box (Fond blanc pur pour un contraste optimal au scan)
+                  // QR Code Box (Fond blanc pur + quiet zone calibrée pour un scan caméra optimal)
                   Container(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(18),
                     decoration: BoxDecoration(
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(20),
@@ -369,12 +433,18 @@ class _ShareViewState extends State<ShareView> {
                       ],
                     ),
                     child: QrImageView(
+                      key: ValueKey<String>(_currentUrl),
                       data: _currentUrl,
                       version: QrVersions.auto,
-                      size: 210,
+                      size: 220,
+                      gapless: true,
                       backgroundColor: Colors.white,
                       padding: EdgeInsets.zero,
-                      errorCorrectionLevel: QrErrorCorrectLevel.M,
+                      // Les deep links encodés (> 100 car.) utilisent le niveau L pour
+                      // garder des modules larges et nets face à l'appareil photo iOS.
+                      errorCorrectionLevel: _currentUrl.length > 100
+                          ? QrErrorCorrectLevel.L
+                          : QrErrorCorrectLevel.M,
                       eyeStyle: const QrEyeStyle(
                         eyeShape: QrEyeShape.square,
                         color: Colors.black,
@@ -388,7 +458,7 @@ class _ShareViewState extends State<ShareView> {
 
                   const SizedBox(height: 20),
 
-                  // Conteneur d'affichage du lien
+                  // Conteneur d'affichage du lien lisible (cohérent avec le bouton Copier)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(
@@ -402,7 +472,7 @@ class _ShareViewState extends State<ShareView> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: Text(
-                            _currentUrl,
+                            _copyableUrl,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -433,18 +503,20 @@ class _ShareViewState extends State<ShareView> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      OutlinedButton.icon(
-                        onPressed: _showEditUrlDialog,
-                        icon: const Icon(LucideIcons.pencil, size: 14),
-                        label: const Text('Modifier', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                        style: AppTheme.glassOutlinedStyle(
-                          borderRadius: 999,
-                          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                          foregroundColor: AppTheme.textSilver,
-                          borderColor: const Color(0x33FFFFFF),
+                      if (!isIos || _iosShareMode == IosShareMode.ipaDirect) ...[
+                        const SizedBox(width: 10),
+                        OutlinedButton.icon(
+                          onPressed: _showEditUrlDialog,
+                          icon: const Icon(LucideIcons.pencil, size: 14),
+                          label: const Text('Modifier', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                          style: AppTheme.glassOutlinedStyle(
+                            borderRadius: 999,
+                            padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+                            foregroundColor: AppTheme.textSilver,
+                            borderColor: const Color(0x33FFFFFF),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ],
@@ -453,47 +525,151 @@ class _ShareViewState extends State<ShareView> {
 
             const SizedBox(height: 18),
 
-            // Guide rapide d'utilisation
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0x0FFFFFFF),
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: const Color(0x14FFFFFF)),
-              ),
-              child: const Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(LucideIcons.info, size: 15, color: AppTheme.textSilver),
-                      SizedBox(width: 8),
-                      Text(
-                        'Comment scanner ?',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  ),
-                  SizedBox(height: 10),
-                  Text(
-                    '1. Ouvrez l\'appareil photo de votre smartphone.\n'
-                    '2. Pointez l\'objectif vers le QR code ci-dessus.\n'
-                    '3. Touchez la bannière jaune qui apparaît pour lancer le téléchargement.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Colors.white70,
-                      height: 1.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            // Guide rapide d'utilisation contextuel
+            _buildInstallGuide(isIos: isIos),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildIosModeSelector() {
+    return Row(
+      children: [
+        _buildIosModeChip(
+          mode: IosShareMode.sideStore,
+          label: 'SideStore',
+          recommended: true,
+        ),
+        const SizedBox(width: 8),
+        _buildIosModeChip(
+          mode: IosShareMode.altStore,
+          label: 'AltStore',
+        ),
+        const SizedBox(width: 8),
+        _buildIosModeChip(
+          mode: IosShareMode.ipaDirect,
+          label: 'Fichier .ipa',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildIosModeChip({
+    required IosShareMode mode,
+    required String label,
+    bool recommended = false,
+  }) {
+    final active = _iosShareMode == mode;
+    return Expanded(
+      child: GestureDetector(
+        onTap: () => setState(() => _iosShareMode = mode),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+          decoration: BoxDecoration(
+            color: active ? AppTheme.surfaceActive : AppTheme.surfaceCard,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: active ? AppTheme.borderSpecular : AppTheme.borderSubtle,
+              width: 0.9,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: active ? AppTheme.textPrimary : AppTheme.textSecondary,
+                ),
+              ),
+              if (recommended) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'MAJ auto',
+                  style: TextStyle(
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    color: active ? AppTheme.textSilver : AppTheme.textMuted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInstallGuide({required bool isIos}) {
+    final String title;
+    final String steps;
+
+    if (!isIos) {
+      title = 'Installation sur Android';
+      steps = '1. Scannez le QR code avec l\'appareil photo du téléphone.\n'
+          '2. Touchez la bannière pour télécharger l\'APK.\n'
+          '3. Ouvrez le fichier téléchargé et validez l\'installation (les futures mises à jour se feront ensuite directement dans l\'app).';
+    } else {
+      switch (_iosShareMode) {
+        case IosShareMode.sideStore:
+          title = 'Installation recommandée sur iPhone (SideStore)';
+          steps = '1. Prérequis : SideStore doit déjà être installé sur l\'iPhone (sinon utilisez « Fichier .ipa »).\n'
+              '2. Scannez ce QR code avec l\'appareil photo : touchez « Ouvrir dans SideStore » pour ajouter la source.\n'
+              '3. Installez Audio Pulse en 1 tap — les mises à jour seront automatiques.';
+        case IosShareMode.altStore:
+          title = 'Installation sur iPhone (AltStore)';
+          steps = '1. Prérequis : AltStore doit déjà être installé sur l\'iPhone (sinon utilisez « Fichier .ipa »).\n'
+              '2. Scannez ce QR code avec l\'appareil photo : touchez « Ouvrir dans AltStore » pour ajouter la source.\n'
+              '3. Installez Audio Pulse en 1 tap — les mises à jour apparaîtront dans AltStore.';
+        case IosShareMode.ipaDirect:
+          title = 'Installation manuelle (.ipa / Sideloadly)';
+          steps = '1. Scannez ce QR code pour télécharger AudioPulse.ipa dans Fichiers (ou copiez le lien vers un Mac/PC).\n'
+              '2. Installez le fichier avec Sideloadly (ordinateur) ou importez-le manuellement dans SideStore / AltStore.';
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0x0FFFFFFF),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0x14FFFFFF)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(LucideIcons.info, size: 15, color: AppTheme.textSilver),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            steps,
+            style: const TextStyle(
+              fontSize: 12,
+              color: Colors.white70,
+              height: 1.5,
+            ),
+          ),
+        ],
       ),
     );
   }

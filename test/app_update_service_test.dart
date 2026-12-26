@@ -83,6 +83,51 @@ void main() {
         isFalse,
       );
     });
+
+    test('altstore-source.json et deep links SideStore/AltStore sont conformes au schéma Swift Codable', () {
+      final sideUri = AppUpdateService.buildSideStoreAddSourceUri();
+      final altUri = AppUpdateService.buildAltStoreAddSourceUri();
+
+      expect(sideUri.scheme, 'sidestore');
+      expect(sideUri.host, 'source');
+      expect(sideUri.toString(), isNot(contains('+')));
+      expect(sideUri.toString(), contains('url=https%3A%2F%2F'));
+      expect(sideUri.queryParameters['url'], AppUpdateService.altStoreSourceUri.toString());
+
+      expect(altUri.scheme, 'altstore');
+      expect(altUri.host, 'source');
+      expect(altUri.toString(), isNot(contains('+')));
+      expect(altUri.queryParameters['url'], AppUpdateService.altStoreSourceUri.toString());
+
+      final rawJson = File('altstore-source.json').readAsStringSync();
+      final decoded = jsonDecode(rawJson) as Map<String, dynamic>;
+
+      // Clés racine obligatoires pour le JSONDecoder Swift d'AltStore & SideStore
+      expect(decoded['name'], isA<String>());
+      expect((decoded['identifier'] as String?)?.isNotEmpty, isTrue);
+      expect(decoded['news'], isA<List<dynamic>>());
+      expect(decoded['userInfo'], isA<Map<String, dynamic>>());
+
+      final apps = decoded['apps'] as List<dynamic>;
+      expect(apps, isNotEmpty);
+      final app = apps.first as Map<String, dynamic>;
+      expect(app['bundleIdentifier'], 'com.audiopulse.audiopulseFlutter');
+      expect(app['screenshotURLs'], isA<List<dynamic>>());
+      expect((app['size'] as int?) ?? 0, greaterThan(0));
+
+      final versions = app['versions'] as List<dynamic>;
+      expect(versions, isNotEmpty);
+      for (final entry in versions) {
+        final v = entry as Map<String, dynamic>;
+        expect((v['version'] as String?)?.isNotEmpty, isTrue);
+        expect((v['date'] as String?)?.isNotEmpty, isTrue);
+        expect((v['size'] as int?) ?? 0, greaterThan(0));
+        final dl = Uri.tryParse((v['downloadURL'] as String?) ?? '');
+        expect(dl, isNotNull);
+        expect(AppUpdateService.isAllowedGitHubUri(dl!), isTrue);
+        expect(dl.path.toLowerCase(), endsWith('.ipa'));
+      }
+    });
   });
 
   group('AppUpdateService — Détection GitHub Releases, Throttle 24h & Assets plateforme', () {

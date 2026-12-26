@@ -191,11 +191,11 @@ class AppUpdateService {
   );
 
   static Uri buildAltStoreAddSourceUri() => Uri.parse(
-        'altstore://source?url=${Uri.encodeQueryComponent(altStoreSourceUri.toString())}',
+        'altstore://source?url=${Uri.encodeComponent(altStoreSourceUri.toString())}',
       );
 
   static Uri buildSideStoreAddSourceUri() => Uri.parse(
-        'sidestore://source?url=${Uri.encodeQueryComponent(altStoreSourceUri.toString())}',
+        'sidestore://source?url=${Uri.encodeComponent(altStoreSourceUri.toString())}',
       );
 
   /// Formate une taille en octets de façon lisible (`42,8 Mo`, `850 Ko`).
