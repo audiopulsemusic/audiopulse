@@ -289,45 +289,88 @@ class _SettingsViewState extends State<SettingsView> {
                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
                 child: Padding(
                   padding: const EdgeInsets.all(16),
-                  child: Row(
-                    children: [
-                      _buildIconBadge(LucideIcons.refresh_cw),
-                      const SizedBox(width: 14),
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Vérifier les mises à jour',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
+                  child: ValueListenableBuilder<String?>(
+                    valueListenable: AppUpdateService.availableVersionNotifier,
+                    builder: (context, availableVersion, _) {
+                      final hasAvailable = availableVersion != null &&
+                          AppUpdateService.compareVersions(
+                                availableVersion,
+                                AppUpdateService.currentVersion,
+                              ) >
+                              0;
+                      return Row(
+                        children: [
+                          _buildIconBadge(LucideIcons.refresh_cw),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Vérifier les mises à jour',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  hasAvailable
+                                      ? 'Nouvelle version v$availableVersion disponible.'
+                                      : 'Rechercher une nouvelle version sur GitHub Releases.',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                              ],
                             ),
-                            SizedBox(height: 2),
-                            Text(
-                              'Rechercher une nouvelle version sur GitHub Releases.',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AppTheme.textSecondary,
+                          ),
+                          if (_isCheckingUpdate)
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppTheme.accentPure,
                               ),
+                            )
+                          else ...[
+                            if (hasAvailable) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppTheme.surfaceActive,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: AppTheme.borderSpecular,
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Text(
+                                  'v$availableVersion',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            const Icon(
+                              LucideIcons.chevron_right,
+                              size: 18,
+                              color: AppTheme.textMuted,
                             ),
                           ],
-                        ),
-                      ),
-                      if (_isCheckingUpdate)
-                        const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: AppTheme.accentPure,
-                          ),
-                        )
-                      else
-                        const Icon(LucideIcons.chevron_right, size: 18, color: AppTheme.textMuted),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),

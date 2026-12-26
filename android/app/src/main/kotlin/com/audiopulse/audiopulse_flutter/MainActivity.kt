@@ -3,19 +3,25 @@ package com.audiopulse.audiopulse_flutter
 import android.app.Activity
 import android.app.SearchManager
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.annotation.NonNull
+import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 class MainActivity: AudioServiceActivity() {
     private val APPLE_CHANNEL = "com.audiopulse/apple_music"
     private val SCRAPER_METHOD_CHANNEL = "com.audiopulse/media_scraper"
     private val VOICE_SEARCH_CHANNEL = "com.audiopulse/voice_search"
     private val CSV_CHANNEL = "com.audiopulse/library_csv"
+    private val UPDATER_CHANNEL = "com.audiopulse/app_updater"
 
     private val REQ_EXPORT_CSV = 4101
     private val REQ_PICK_CSV = 4102
@@ -144,6 +150,72 @@ class MainActivity: AudioServiceActivity() {
                         putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values", "application/csv", "text/plain"))
                     }
                     startActivityForResult(intent, REQ_PICK_CSV)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // Pont natif d'installation de mise à jour APK (Android 8+ REQUEST_INSTALL_PACKAGES + FileProvider)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "canRequestPackageInstalls" -> {
+                    val allowed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        packageManager.canRequestPackageInstalls()
+                    } else {
+                        true
+                    }
+                    result.success(allowed)
+                }
+                "openUnknownSourcesSettings" -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                        }
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("SETTINGS_ERROR", e.localizedMessage, null)
+                    }
+                }
+                "installApk" -> {
+                    val rawPath = call.argument<String>("filePath")
+                    if (rawPath.isNullOrBlank()) {
+                        result.error("INVALID_PATH", "Chemin APK manquant.", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val updatesDir = File(cacheDir, "updates").canonicalFile
+                        val apkFile = File(rawPath).canonicalFile
+                        val updatesPrefix = updatesDir.path.let {
+                            if (it.endsWith(File.separator)) it else "$it${File.separator}"
+                        }
+                        if (!apkFile.path.startsWith(updatesPrefix) ||
+                            !apkFile.name.lowercase().endsWith(".apk") ||
+                            !apkFile.exists()
+                        ) {
+                            result.error("INVALID_PATH", "Fichier APK hors dossier sécurisé ou introuvable.", null)
+                            return@setMethodCallHandler
+                        }
+                        val contentUri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            apkFile
+                        )
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(contentUri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(installIntent)
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("INSTALL_ERROR", e.localizedMessage, null)
+                    }
                 }
                 else -> result.notImplemented()
             }

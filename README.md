@@ -28,6 +28,7 @@
 
 ### iOS
 - **[Téléchargement du fichier (.ipa)](https://github.com/audiopulsemusic/audiopulse/releases/latest/download/AudioPulse.ipa)** installable via AltStore, SideStore ou Sideloadly.
+- Mises à jour automatiques via **AltStore / SideStore** en ajoutant la source : `https://raw.githubusercontent.com/audiopulsemusic/audiopulse/main/altstore-source.json`
 
 ---
 

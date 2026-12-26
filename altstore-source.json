@@ -1,0 +1,42 @@
+{
+  "name": "Audio Pulse",
+  "subtitle": "Lecteur musical moderne, fluide et sans publicité",
+  "description": "Source officielle d'Audio Pulse pour les mises à jour automatiques via AltStore et SideStore.",
+  "iconURL": "https://raw.githubusercontent.com/audiopulsemusic/audiopulse/main/assets/icon/app_icon.png",
+  "website": "https://github.com/audiopulsemusic/audiopulse",
+  "tintColor": "#0D0D0F",
+  "apps": [
+    {
+      "name": "Audio Pulse",
+      "bundleIdentifier": "com.audiopulse.audiopulseFlutter",
+      "developerName": "Audio Pulse",
+      "subtitle": "Streaming & hors-ligne sans publicité",
+      "localizedDescription": "Lecteur musical moderne avec streaming haute qualité, mode hors-ligne, égaliseur studio, import Apple Music et compatibilité CarPlay.",
+      "iconURL": "https://raw.githubusercontent.com/audiopulsemusic/audiopulse/main/assets/icon/app_icon.png",
+      "tintColor": "#0D0D0F",
+      "category": "music",
+      "versions": [
+        {
+          "version": "2.0.1",
+          "buildVersion": "9",
+          "date": "2026-12-26",
+          "localizedDescription": "Mises à jour intégrées dans l'application (téléchargement avec progression, vérification SHA-256 et installation directe sur Android), intégration SideStore/AltStore sur iOS et indicateur de version disponible dans les Paramètres.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.1/AudioPulse.ipa"
+        },
+        {
+          "version": "2.0.0",
+          "buildVersion": "8",
+          "date": "2026-12-26",
+          "localizedDescription": "Verre mat/transparent dynamique, sobriété réseau, mode Ghost et vue artiste.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.0/AudioPulse.ipa"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSAppleMusicUsageDescription": "AudioPulse a besoin d'accéder à votre bibliothèque Apple Music pour importer vos morceaux et artistes favoris."
+        }
+      }
+    }
+  ]
+}

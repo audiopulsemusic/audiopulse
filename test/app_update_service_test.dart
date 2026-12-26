@@ -1,7 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:audiopulse_flutter/services/app_update_service.dart';
+import 'package:audiopulse_flutter/services/network/cancel_token.dart';
+import 'package:audiopulse_flutter/services/network/network_exception.dart';
 import 'package:audiopulse_flutter/widgets/update_available_dialog.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -28,12 +32,14 @@ void main() {
           version: 'v1.0.5+6',
           buildNumber: '6',
         ),
+        cleanupCache: false,
       );
       expect(AppUpdateService.currentVersion, '1.0.5');
 
       // En cas d'erreur, conserve la dernière version connue sans lever d'exception
       await AppUpdateService.init(
         packageInfoLoader: () async => throw Exception('platform unavailable'),
+        cleanupCache: false,
       );
       expect(AppUpdateService.currentVersion, '1.0.5');
     });
@@ -80,7 +86,9 @@ void main() {
   });
 
   group('AppUpdateService — Détection GitHub Releases, Throttle 24h & Assets plateforme', () {
-    test('sélectionne .apk sur Android, .ipa sur iOS et fallback page release si URL asset suspecte', () async {
+    test('sélectionne .apk sur Android, .ipa sur iOS, taille/sha256 et fallback sécurisé', () async {
+      const validDigest =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
       final payload = {
         'tag_name': 'v1.1.0',
         'draft': false,
@@ -90,11 +98,14 @@ void main() {
         'assets': [
           {
             'name': 'app-arm64-v8a-release.apk',
+            'size': 44879052,
+            'digest': 'sha256:$validDigest',
             'browser_download_url':
                 'https://github.com/audiopulsemusic/audiopulse/releases/download/v1.1.0/app-arm64-v8a-release.apk',
           },
           {
             'name': 'AudioPulse.ipa',
+            'size': 38000000,
             'browser_download_url':
                 'https://github.com/audiopulsemusic/audiopulse/releases/download/v1.1.0/AudioPulse.ipa',
           },
@@ -114,6 +125,9 @@ void main() {
       expect(androidUpdate!.latestVersion, '1.1.0');
       expect(androidUpdate.tagName, 'v1.1.0');
       expect(androidUpdate.downloadUrl.path, endsWith('.apk'));
+      expect(androidUpdate.assetFileName, 'app-arm64-v8a-release.apk');
+      expect(androidUpdate.assetSizeBytes, 44879052);
+      expect(androidUpdate.expectedSha256, validDigest);
 
       final iosService = AppUpdateService(
         httpClient: MockClient(
@@ -126,6 +140,7 @@ void main() {
       final iosUpdate = await iosService.checkForUpdate(force: true);
       expect(iosUpdate, isNotNull);
       expect(iosUpdate!.downloadUrl.path, endsWith('.ipa'));
+      expect(iosUpdate.expectedSha256, isNull);
 
       // Rejette une URL d'asset malveillante hors GitHub -> retombe sur releasePageUrl
       final maliciousPayload = {
@@ -141,7 +156,7 @@ void main() {
       expect(parsedSafe!.downloadUrl, parsedSafe.releasePageUrl);
     });
 
-    test('ignore les drafts/prereleases, respecte le throttle 24h et mémorise dismissVersion', () async {
+    test('ignore les drafts/prereleases, respecte le throttle 24h et mémorise dismissVersion + badge', () async {
       var now = DateTime.utc(2026, 12, 18, 12, 0);
       int calls = 0;
 
@@ -181,6 +196,7 @@ void main() {
       final first = await service.checkForUpdate();
       expect(first, isNotNull);
       expect(calls, 1);
+      expect(AppUpdateService.availableVersionNotifier.value, '1.2.0');
 
       // 2e appel automatique 2h plus tard -> throttlé (0 requête réseau)
       now = now.add(const Duration(hours: 2));
@@ -191,9 +207,11 @@ void main() {
       await service.dismissVersion('1.2.0');
 
       // 25h plus tard, même si GitHub est réinterrogé, v1.2.0 reste ignorée en auto
+      // mais le badge Paramètres reste actif
       now = now.add(const Duration(hours: 25));
       expect(await service.checkForUpdate(), isNull);
       expect(calls, 2);
+      expect(AppUpdateService.availableVersionNotifier.value, '1.2.0');
 
       // Mais une vérification manuelle (force: true) la réaffiche bien
       final forced = await service.checkForUpdate(force: true);
@@ -280,30 +298,277 @@ void main() {
     });
   });
 
-  group('UpdateAvailableDialog — Rendu UI', () {
-    testWidgets('affiche les versions et les notes de release', (tester) async {
+  group('AppUpdateService — Téléchargement sécurisé, SHA-256 & Cache', () {
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('audiopulse_update_test_');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('télécharge via redirection GitHub, vérifie SHA-256 et réutilise le cache', () async {
+      final apkBytes = utf8.encode('FAKE_APK_PAYLOAD_v2_1_0');
+      final expectedHash = sha256.convert(apkBytes).toString();
+      var downloadHits = 0;
+
+      final mockHttp = MockClient((request) async {
+        if (request.url.host == 'github.com') {
+          return http.Response(
+            '',
+            302,
+            headers: {
+              'location':
+                  'https://objects.githubusercontent.com/releases/app-arm64-v8a-release.apk',
+            },
+          );
+        }
+        downloadHits++;
+        return http.Response.bytes(apkBytes, 200);
+      });
+
+      final service = AppUpdateService(
+        httpClient: mockHttp,
+        installedVersion: '2.0.0',
+        isAndroid: true,
+        cacheDirProvider: () async => tempDir,
+        destinationValidator: (_) async {},
+      );
+
       final info = AppUpdateInfo(
-        currentVersion: '1.0.2',
-        latestVersion: '1.1.0',
-        tagName: 'v1.1.0',
+        currentVersion: '2.0.0',
+        latestVersion: '2.1.0',
+        tagName: 'v2.1.0',
         releasePageUrl: ValueUri.release,
-        downloadUrl: ValueUri.release,
+        downloadUrl: Uri.parse(
+          'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/app-arm64-v8a-release.apk',
+        ),
+        assetFileName: 'app-arm64-v8a-release.apk',
+        assetSizeBytes: apkBytes.length,
+        expectedSha256: expectedHash,
+      );
+
+      final progressSteps = <int>[];
+      final first = await service.downloadUpdate(
+        info,
+        onProgress: (received, _) => progressSteps.add(received),
+      );
+
+      expect(first.sha256Verified, isTrue);
+      expect(first.fromCache, isFalse);
+      expect(File(first.filePath).existsSync(), isTrue);
+      expect(progressSteps, isNotEmpty);
+      expect(downloadHits, 1);
+
+      // Deuxième appel : réutilise le cache sans requête HTTP
+      final second = await service.downloadUpdate(info);
+      expect(second.fromCache, isTrue);
+      expect(second.filePath, first.filePath);
+      expect(downloadHits, 1);
+    });
+
+    test('rejette une redirection hors GitHub et supprime un APK au hash invalide', () async {
+      final evilRedirectService = AppUpdateService(
+        httpClient: MockClient(
+          (_) async => http.Response(
+            '',
+            302,
+            headers: {'location': 'https://evil.example.com/payload.apk'},
+          ),
+        ),
+        installedVersion: '2.0.0',
+        isAndroid: true,
+        cacheDirProvider: () async => tempDir,
+        destinationValidator: (_) async {},
+      );
+
+      final info = AppUpdateInfo(
+        currentVersion: '2.0.0',
+        latestVersion: '2.1.0',
+        tagName: 'v2.1.0',
+        releasePageUrl: ValueUri.release,
+        downloadUrl: Uri.parse(
+          'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/app-arm64-v8a-release.apk',
+        ),
+        assetFileName: 'app-arm64-v8a-release.apk',
+        expectedSha256:
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      );
+
+      await expectLater(
+        () => evilRedirectService.downloadUpdate(info),
+        throwsA(isA<SecurityValidationException>()),
+      );
+
+      final corruptedService = AppUpdateService(
+        httpClient: MockClient(
+          (_) async => http.Response.bytes(utf8.encode('TAMPERED_BYTES'), 200),
+        ),
+        installedVersion: '2.0.0',
+        isAndroid: true,
+        cacheDirProvider: () async => tempDir,
+        destinationValidator: (_) async {},
+      );
+
+      await expectLater(
+        () => corruptedService.downloadUpdate(info),
+        throwsA(isA<UpdateIntegrityException>()),
+      );
+
+      final updatesDir = Directory('${tempDir.path}/updates/v2.1.0');
+      expect(
+        updatesDir.existsSync() ? updatesDir.listSync() : const [],
+        isEmpty,
+      );
+    });
+
+    test('autorise un téléchargement sans SHA-256 avec sha256Verified=false et gère CancelToken', () async {
+      final noHashService = AppUpdateService(
+        httpClient: MockClient(
+          (_) async => http.Response.bytes(utf8.encode('APK_NO_HASH'), 200),
+        ),
+        installedVersion: '2.0.0',
+        isAndroid: true,
+        cacheDirProvider: () async => tempDir,
+        destinationValidator: (_) async {},
+      );
+
+      final info = AppUpdateInfo(
+        currentVersion: '2.0.0',
+        latestVersion: '2.1.0',
+        tagName: 'v2.1.0',
+        releasePageUrl: ValueUri.release,
+        downloadUrl: Uri.parse(
+          'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/app-arm64-v8a-release.apk',
+        ),
+        assetFileName: 'app-arm64-v8a-release.apk',
+      );
+
+      final token = CancelToken()..cancel();
+      await expectLater(
+        () => noHashService.downloadUpdate(info, cancelToken: token),
+        throwsA(isA<RequestCancelledException>()),
+      );
+
+      final result = await noHashService.downloadUpdate(info);
+      expect(result.sha256Verified, isFalse);
+      expect(File(result.filePath).existsSync(), isTrue);
+    });
+
+    test('cleanupOldUpdateFiles supprime les dossiers <= version courante et garde les plus récents', () async {
+      final oldDir = Directory('${tempDir.path}/updates/v1.9.0')..createSync(recursive: true);
+      final currentDir = Directory('${tempDir.path}/updates/v2.0.0')..createSync(recursive: true);
+      final newerDir = Directory('${tempDir.path}/updates/v2.1.0')..createSync(recursive: true);
+
+      final service = AppUpdateService(
+        installedVersion: '2.0.0',
+        cacheDirProvider: () async => tempDir,
+      );
+      await service.cleanupOldUpdateFiles();
+
+      expect(oldDir.existsSync(), isFalse);
+      expect(currentDir.existsSync(), isFalse);
+      expect(newerDir.existsSync(), isTrue);
+    });
+  });
+
+  group('UpdateAvailableDialog — Rendu UI & Flux Android/iOS', () {
+    testWidgets('Android : affiche avertissement SHA-256 absent, télécharge et lance installApk', (tester) async {
+      String? installedPath;
+      final fakeService = _InMemoryUpdateService(
+        downloadResult: const UpdateDownloadResult(
+          filePath: '/cache/updates/v2.1.0/app-arm64-v8a-release.apk',
+          sha256Verified: false,
+        ),
+      );
+
+      final info = AppUpdateInfo(
+        currentVersion: '2.0.0',
+        latestVersion: '2.1.0',
+        tagName: 'v2.1.0',
+        releasePageUrl: ValueUri.release,
+        downloadUrl: Uri.parse(
+          'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/app-arm64-v8a-release.apk',
+        ),
         releaseNotes: 'Amélioration du streaming audio',
+        assetFileName: 'app-arm64-v8a-release.apk',
+        assetSizeBytes: 42 * 1024 * 1024,
       );
 
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: UpdateAvailableDialog(updateInfo: info),
+            body: UpdateAvailableDialog(
+              updateInfo: info,
+              updateService: fakeService,
+              isAndroidOverride: true,
+              isIosOverride: false,
+              canRequestPackageInstalls: () async => true,
+              installApk: (path) async {
+                installedPath = path;
+              },
+            ),
           ),
         ),
       );
+      await tester.pumpAndSettle();
 
       expect(find.text('Mise à jour disponible'), findsOneWidget);
-      expect(find.text('v1.0.2  →  v1.1.0'), findsOneWidget);
-      expect(find.text('Amélioration du streaming audio'), findsOneWidget);
-      expect(find.text('Télécharger'), findsOneWidget);
-      expect(find.text('Plus tard'), findsOneWidget);
+      expect(find.text('v2.0.0  →  v2.1.0'), findsOneWidget);
+      expect(find.text('42,0 Mo'), findsOneWidget);
+      expect(find.textContaining('Aucun checksum SHA-256'), findsOneWidget);
+      expect(find.text('Mettre à jour'), findsOneWidget);
+
+      await tester.tap(find.text('Mettre à jour'));
+      await tester.pumpAndSettle();
+
+      expect(installedPath, '/cache/updates/v2.1.0/app-arm64-v8a-release.apk');
+      expect(find.text('Installer maintenant'), findsOneWidget);
+    });
+
+    testWidgets('iOS : propose SideStore lorsque détecté', (tester) async {
+      Uri? launchedUri;
+      final info = AppUpdateInfo(
+        currentVersion: '2.0.0',
+        latestVersion: '2.1.0',
+        tagName: 'v2.1.0',
+        releasePageUrl: ValueUri.release,
+        downloadUrl: Uri.parse(
+          'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/AudioPulse.ipa',
+        ),
+        assetFileName: 'AudioPulse.ipa',
+        releaseNotes: 'Correctifs iOS',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UpdateAvailableDialog(
+              updateInfo: info,
+              isAndroidOverride: false,
+              isIosOverride: true,
+              canLaunchUri: (uri) async => uri.scheme == 'sidestore',
+              launchUri: (uri) async {
+                launchedUri = uri;
+                return true;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Via SideStore'), findsOneWidget);
+      expect(find.text('Fichier .ipa'), findsOneWidget);
+
+      await tester.tap(find.text('Via SideStore'));
+      await tester.pumpAndSettle();
+
+      expect(launchedUri?.scheme, 'sidestore');
     });
   });
 }
@@ -312,4 +577,25 @@ class ValueUri {
   static final Uri release = Uri.parse(
     'https://github.com/audiopulsemusic/audiopulse/releases/tag/v1.1.0',
   );
+}
+
+class _InMemoryUpdateService extends AppUpdateService {
+  final UpdateDownloadResult downloadResult;
+
+  _InMemoryUpdateService({
+    required this.downloadResult,
+  }) : super(installedVersion: '2.0.0', isAndroid: true, isIos: false);
+
+  @override
+  Future<String?> getCachedApkPath(AppUpdateInfo info) async => null;
+
+  @override
+  Future<UpdateDownloadResult> downloadUpdate(
+    AppUpdateInfo info, {
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    onProgress?.call(info.assetSizeBytes ?? 1024, info.assetSizeBytes ?? 1024);
+    return downloadResult;
+  }
 }
