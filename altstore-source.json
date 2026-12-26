@@ -21,12 +21,21 @@
       "category": "music",
       "beta": false,
       "screenshotURLs": [],
-      "version": "2.0.1",
+      "version": "2.0.2",
       "versionDate": "2026-12-26",
-      "versionDescription": "Mises à jour intégrées dans l'application, support SideStore/AltStore et indicateur de version disponible dans les Paramètres.",
-      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.1/AudioPulse.ipa",
-      "size": 14959481,
+      "versionDescription": "Fiabilisation des 3 QR codes de partage iOS (SideStore, AltStore, .ipa) et conformité stricte du manifeste.",
+      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.2/AudioPulse.ipa",
+      "size": 14965200,
       "versions": [
+        {
+          "version": "2.0.2",
+          "buildVersion": "10",
+          "date": "2026-12-26",
+          "size": 14965200,
+          "sha256": "8a12a800a717f26036b08a6799e38011bc32d184d569665a056f958b3e458e84",
+          "localizedDescription": "Fiabilisation des 3 QR codes de partage iOS (SideStore, AltStore, .ipa) et conformité stricte du manifeste.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.2/AudioPulse.ipa"
+        },
         {
           "version": "2.0.1",
           "buildVersion": "9",
