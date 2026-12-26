@@ -38,6 +38,7 @@ class _ShareViewState extends State<ShareView> {
   void initState() {
     super.initState();
     _loadCustomUrls();
+    _boostBrightness();
   }
 
   Future<void> _loadCustomUrls() async {
@@ -67,10 +68,13 @@ class _ShareViewState extends State<ShareView> {
     } catch (_) {}
   }
 
+  // Luminosité gérée directement par initState()/dispose() puisque ShareView
+  // est démonté lorsqu'il n'est plus actif (zéro context.watch hors-écran).
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final isActive = context.watch<AudioProvider>().activeAppView == AppView.share;
+    final isActive =
+        context.read<AudioProvider>().activeAppView == AppView.share;
     if (isActive != _wasActive) {
       _wasActive = isActive;
       if (isActive) {
@@ -145,21 +149,21 @@ class _ShareViewState extends State<ShareView> {
               style: const TextStyle(color: Colors.white, fontSize: 14),
               decoration: InputDecoration(
                 filled: true,
-                fillColor: const Color(0xFF0A0D14),
+                fillColor: AppTheme.surfaceInput,
                 hintText: 'https://...',
                 hintStyle: const TextStyle(color: Colors.white30),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Color(0x33FFFFFF)),
+                  borderSide: const BorderSide(color: AppTheme.borderLight),
                 ),
                 enabledBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: Color(0x33FFFFFF)),
+                  borderSide: const BorderSide(color: AppTheme.borderLight),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(color: AppTheme.primaryPink),
+                  borderSide: const BorderSide(color: AppTheme.accentPure),
                 ),
               ),
             ),
@@ -172,10 +176,9 @@ class _ShareViewState extends State<ShareView> {
           ),
           ElevatedButton(
             onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.primaryPink,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            style: AppTheme.primaryCtaStyle(
+              borderRadius: 12,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             ),
             child: const Text('Enregistrer', style: TextStyle(fontWeight: FontWeight.bold)),
           ),
@@ -209,28 +212,25 @@ class _ShareViewState extends State<ShareView> {
               tagLabel: 'PARTAGE INSTANTANÉ',
               title: 'Partager Audio Pulse',
               subtitle: 'Faites scanner ce QR code pour installer l\'application instantanément sur iPhone ou Android.',
-              accentColor: const Color(0xFFA855F7),
-              secondaryColor: AppTheme.primaryPink,
-              tagTextColor: const Color(0xFFC084FC),
               trailing: _isMobilePlatform
                   ? Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
-                        color: const Color(0x22FBBF24),
+                        color: const Color(0x1EFFFFFF),
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: const Color(0x4DFBBF24)),
+                        border: Border.all(color: AppTheme.borderMedium, width: 0.8),
                       ),
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(LucideIcons.sun, size: 11, color: Color(0xFFFBBF24)),
+                          Icon(LucideIcons.sun, size: 11, color: AppTheme.textPrimary),
                           SizedBox(width: 4),
                           Text(
                             'LUMINOSITÉ MAX',
                             style: TextStyle(
                               fontSize: 9,
                               fontWeight: FontWeight.bold,
-                              color: Color(0xFFFBBF24),
+                              color: AppTheme.textPrimary,
                               letterSpacing: 0.8,
                             ),
                           ),
@@ -240,41 +240,32 @@ class _ShareViewState extends State<ShareView> {
                   : null,
             ),
 
-            // Sélecteur de plateforme (iOS / Android)
+            // Sélecteur de plateforme (iOS / Android) en pilule verre poli
             Container(
               padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: AppTheme.surfaceElevated,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0x1FFFFFFF)),
-              ),
+              decoration: AppTheme.polishedGlassPill(),
               child: Row(
                 children: [
                   Expanded(
                     child: GestureDetector(
                       onTap: () => setState(() => _selectedPlatform = SharePlatform.ios),
-                      child: Container(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
                         padding: const EdgeInsets.symmetric(vertical: 10),
-                        decoration: BoxDecoration(
-                          color: isIos ? AppTheme.primaryPink : Colors.transparent,
-                          borderRadius: BorderRadius.circular(12),
-                          boxShadow: isIos
-                              ? [
-                                  BoxShadow(
-                                    color: AppTheme.primaryPink.withValues(alpha: 0.35),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ]
-                              : null,
-                        ),
+                        decoration: isIos
+                            ? AppTheme.polishedGlassPill(
+                                isActive: true,
+                                highContrastActive: true,
+                              )
+                            : const BoxDecoration(color: Colors.transparent),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Icon(
                               LucideIcons.apple,
                               size: 16,
-                              color: isIos ? Colors.white : Colors.white60,
+                              color: isIos ? AppTheme.inkInverse : AppTheme.textSecondary,
                             ),
                             const SizedBox(width: 8),
                             Text(
@@ -282,7 +273,7 @@ class _ShareViewState extends State<ShareView> {
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
-                                color: isIos ? Colors.white : Colors.white60,
+                                color: isIos ? AppTheme.inkInverse : AppTheme.textSecondary,
                               ),
                             ),
                           ],
@@ -294,28 +285,23 @@ class _ShareViewState extends State<ShareView> {
                   Expanded(
                     child: GestureDetector(
                       onTap: () => setState(() => _selectedPlatform = SharePlatform.android),
-                      child: Container(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
                         padding: const EdgeInsets.symmetric(vertical: 10),
-                        decoration: BoxDecoration(
-                          color: !isIos ? AppTheme.primaryPink : Colors.transparent,
-                          borderRadius: BorderRadius.circular(12),
-                          boxShadow: !isIos
-                              ? [
-                                  BoxShadow(
-                                    color: AppTheme.primaryPink.withValues(alpha: 0.35),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ]
-                              : null,
-                        ),
+                        decoration: !isIos
+                            ? AppTheme.polishedGlassPill(
+                                isActive: true,
+                                highContrastActive: true,
+                              )
+                            : const BoxDecoration(color: Colors.transparent),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Icon(
                               LucideIcons.smartphone,
                               size: 16,
-                              color: !isIos ? Colors.white : Colors.white60,
+                              color: !isIos ? AppTheme.inkInverse : AppTheme.textSecondary,
                             ),
                             const SizedBox(width: 8),
                             Text(
@@ -323,7 +309,7 @@ class _ShareViewState extends State<ShareView> {
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
-                                color: !isIos ? Colors.white : Colors.white60,
+                                color: !isIos ? AppTheme.inkInverse : AppTheme.textSecondary,
                               ),
                             ),
                           ],
@@ -340,17 +326,9 @@ class _ShareViewState extends State<ShareView> {
             // Carte principale du QR Code
             Container(
               padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: AppTheme.surfaceElevated,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: const Color(0x1FFFFFFF)),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x14000000),
-                    blurRadius: 20,
-                    offset: Offset(0, 8),
-                  ),
-                ],
+              decoration: AppTheme.blackCardDecoration(
+                borderRadius: 24,
+                elevated: true,
               ),
               child: Column(
                 children: [
@@ -361,7 +339,7 @@ class _ShareViewState extends State<ShareView> {
                       Icon(
                         isIos ? LucideIcons.apple : LucideIcons.smartphone,
                         size: 18,
-                        color: AppTheme.primaryPink,
+                        color: AppTheme.textPrimary,
                       ),
                       const SizedBox(width: 8),
                       Text(
@@ -414,9 +392,9 @@ class _ShareViewState extends State<ShareView> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0A0D14),
+                      color: const Color(0x0DFFFFFF),
                       borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0x22FFFFFF)),
+                      border: Border.all(color: AppTheme.borderLight),
                     ),
                     child: Row(
                       children: [
@@ -448,13 +426,10 @@ class _ShareViewState extends State<ShareView> {
                           onPressed: _copyCurrentUrl,
                           icon: const Icon(LucideIcons.copy, size: 14),
                           label: const Text('Copier le lien', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            side: const BorderSide(color: Color(0x33FFFFFF)),
+                          style: AppTheme.glassOutlinedStyle(
+                            borderRadius: 999,
                             padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
+                            borderColor: const Color(0x33FFFFFF),
                           ),
                         ),
                       ),
@@ -463,13 +438,11 @@ class _ShareViewState extends State<ShareView> {
                         onPressed: _showEditUrlDialog,
                         icon: const Icon(LucideIcons.pencil, size: 14),
                         label: const Text('Modifier', style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppTheme.primaryPink,
-                          side: const BorderSide(color: Color(0x4DEC4899)),
+                        style: AppTheme.glassOutlinedStyle(
+                          borderRadius: 999,
                           padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
+                          foregroundColor: AppTheme.textSilver,
+                          borderColor: const Color(0x33FFFFFF),
                         ),
                       ),
                     ],
@@ -493,7 +466,7 @@ class _ShareViewState extends State<ShareView> {
                 children: [
                   Row(
                     children: [
-                      Icon(LucideIcons.info, size: 15, color: AppTheme.primaryPink),
+                      Icon(LucideIcons.info, size: 15, color: AppTheme.textSilver),
                       SizedBox(width: 8),
                       Text(
                         'Comment scanner ?',

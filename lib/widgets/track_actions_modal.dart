@@ -10,7 +10,6 @@ import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
 import 'album_playlist_stage.dart';
 import 'app_network_image.dart';
-import 'audio_quality_badge.dart';
 import 'track_metadata_badges.dart';
 
 /// Modal contextuel pour les morceaux de musique (appui long tactile / clic droit bureau)
@@ -128,7 +127,7 @@ class TrackActionsModal {
           value: 'play_next',
           icon: LucideIcons.list_plus,
           label: 'Lire juste après',
-          iconColor: AppTheme.primaryPink,
+          iconColor: AppTheme.textPrimary,
         ),
 
         // 2. Ajouter à la file d'attente
@@ -136,7 +135,7 @@ class TrackActionsModal {
           value: 'add_to_queue',
           icon: LucideIcons.list_music,
           label: 'Ajouter à la file d\'attente',
-          iconColor: const Color(0xFF22D3EE),
+          iconColor: AppTheme.textSilver,
         ),
 
         // 3. Télécharger ou Supprimer la musique (liste + local)
@@ -144,7 +143,9 @@ class TrackActionsModal {
           value: isDownloaded ? 'delete_track' : 'toggle_download',
           icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
           label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
-          iconColor: isDownloaded ? const Color(0xFFF87171) : AppTheme.accentEmerald,
+          iconColor: isDownloaded
+              ? AppTheme.accentDestructiveSoft
+              : AppTheme.textPrimary,
         ),
 
         // 4. Accéder à l'artiste
@@ -152,7 +153,7 @@ class TrackActionsModal {
           value: 'go_artist',
           icon: LucideIcons.user,
           label: 'Voir l\'artiste',
-          iconColor: Colors.white70,
+          iconColor: AppTheme.textSecondary,
         ),
 
         // 5. Accéder à l'album (si disponible)
@@ -161,7 +162,7 @@ class TrackActionsModal {
             value: 'go_album',
             icon: LucideIcons.disc,
             label: 'Voir l\'album',
-            iconColor: Colors.white70,
+            iconColor: AppTheme.textSecondary,
           ),
 
         // 6. Infos & Qualité audio
@@ -169,7 +170,7 @@ class TrackActionsModal {
           value: 'info',
           icon: LucideIcons.info,
           label: 'Détails & Qualité audio',
-          iconColor: const Color(0xFFA78BFA),
+          iconColor: AppTheme.textSilver,
         ),
       ],
     );
@@ -301,7 +302,7 @@ class TrackActionsModal {
                   icon: LucideIcons.list_plus,
                   label: 'Lire juste après',
                   subtitle: 'Insérer juste après la lecture en cours',
-                  iconColor: AppTheme.primaryPink,
+                  iconColor: AppTheme.textPrimary,
                   onTap: () {
                     Navigator.of(modalContext).pop();
                     _handleAction(context, 'play_next', track, isDownloaded);
@@ -314,7 +315,7 @@ class TrackActionsModal {
                   icon: LucideIcons.list_music,
                   label: 'Ajouter à la file d\'attente',
                   subtitle: 'Placer à la fin de la file de lecture',
-                  iconColor: const Color(0xFF22D3EE),
+                  iconColor: AppTheme.textSilver,
                   onTap: () {
                     Navigator.of(modalContext).pop();
                     _handleAction(context, 'add_to_queue', track, isDownloaded);
@@ -329,7 +330,9 @@ class TrackActionsModal {
                   subtitle: isDownloaded
                       ? 'Supprimer de la liste et du stockage local'
                       : 'Audio haute fidélité pour une écoute sans connexion',
-                  iconColor: isDownloaded ? const Color(0xFFF87171) : AppTheme.accentEmerald,
+                  iconColor: isDownloaded
+                      ? AppTheme.accentDestructiveSoft
+                      : AppTheme.textPrimary,
                   onTap: () {
                     Navigator.of(modalContext).pop();
                     _handleAction(
@@ -347,7 +350,7 @@ class TrackActionsModal {
                   icon: LucideIcons.user,
                   label: 'Voir l\'artiste',
                   subtitle: track.artist,
-                  iconColor: Colors.white70,
+                  iconColor: AppTheme.textSecondary,
                   onTap: () {
                     Navigator.of(modalContext).pop();
                     _handleAction(context, 'go_artist', track, isDownloaded);
@@ -361,7 +364,7 @@ class TrackActionsModal {
                     icon: LucideIcons.disc,
                     label: 'Voir l\'album',
                     subtitle: track.album,
-                    iconColor: Colors.white70,
+                    iconColor: AppTheme.textSecondary,
                     onTap: () {
                       Navigator.of(modalContext).pop();
                       _handleAction(context, 'go_album', track, isDownloaded);
@@ -374,7 +377,7 @@ class TrackActionsModal {
                   icon: LucideIcons.info,
                   label: 'Détails & Qualité audio',
                   subtitle: 'Débit, format et conteneur du flux',
-                  iconColor: const Color(0xFFA78BFA),
+                  iconColor: AppTheme.textSilver,
                   onTap: () {
                     Navigator.of(modalContext).pop();
                     _handleAction(context, 'info', track, isDownloaded);
@@ -516,7 +519,6 @@ class TrackActionsModal {
     final durationStr = AppTheme.formatDuration(track.duration);
     final isApple = !kIsWeb && (Platform.isMacOS || Platform.isIOS);
     final tier = track.qualityTier;
-    final tierColors = AudioQualityBadge.colorsForTier(tier);
     final formatAndContainer = _describeAudioFormatAndContainer(track, isApple: isApple);
 
     showDialog<void>(
@@ -533,10 +535,11 @@ class TrackActionsModal {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
-                  color: const Color(0x268B5CF6),
+                  color: const Color(0x14FFFFFF),
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppTheme.borderLight, width: 0.7),
                 ),
-                child: const Icon(LucideIcons.info, color: Color(0xFFA78BFA), size: 18),
+                child: const Icon(LucideIcons.info, color: AppTheme.textPrimary, size: 18),
               ),
               const SizedBox(width: 10),
               const Text(
@@ -558,21 +561,24 @@ class TrackActionsModal {
                 track.bitrate > 0
                     ? '${tier.badgeLabel} • ${track.bitrate} kbps (Mesuré)'
                     : 'Non mesurée (en attente de lecture)',
-                valueColor: track.bitrate > 0 ? tierColors.text : AppTheme.textMuted,
+                valueColor: track.bitrate > 0 ? AppTheme.textPrimary : AppTheme.textMuted,
               ),
               _buildInfoRow('Format audio', formatAndContainer.format),
               _buildInfoRow('Conteneur', formatAndContainer.container),
               _buildInfoRow(
                 'Source',
                 track.source == 'music' ? 'YouTube Music (Officiel)' : 'YouTube Vidéo Audio',
-                valueColor: track.source == 'music' ? const Color(0xFF22D3EE) : const Color(0xFFF87171),
+                valueColor: track.source == 'music' ? AppTheme.textPrimary : AppTheme.textSecondary,
               ),
             ],
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('Fermer', style: TextStyle(color: AppTheme.primaryPink, fontWeight: FontWeight.bold)),
+              child: const Text(
+                'Fermer',
+                style: TextStyle(color: AppTheme.textPrimary, fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         );

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'providers/audio_provider.dart';
 import 'theme/app_theme.dart';
+import 'theme/scroll_light_physics.dart';
 import 'widgets/bottom_nav.dart';
 import 'widgets/fullscreen_player.dart';
 import 'widgets/queue_drawer.dart';
@@ -21,6 +22,7 @@ import 'views/share_view.dart';
 import 'views/onboarding_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'widgets/apple_music_import_wizard.dart';
+import 'widgets/ghost_candidate_picker_sheet.dart';
 import 'models/app_view.dart';
 import 'services/app_update_service.dart';
 import 'services/security/security_check_service.dart';
@@ -38,9 +40,22 @@ Future<void> main() async {
   // Diagnostics d'intégrité non bloquants
   SecurityCheckService.runStartupDiagnostics();
 
-  // Optimisation du cache mémoire d'images Flutter pour éviter les pics de RAM sur mobile
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 60 * 1024 * 1024; // 60 Mo max
-  PaintingBinding.instance.imageCache.maximumSize = 100; // 100 images max
+  // Barre d'état & navigation transparentes (rendu OLED edge-to-edge Black Card)
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      statusBarBrightness: Brightness.dark,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
+
+  // Optimisation du cache mémoire d'images Flutter : plafond RAM strict (48 Mo)
+  // mais suffisamment d'entrées (150) pour ne pas évincer en boucle les petites
+  // miniatures d'artistes (44x44 ~31 Ko chacune) lors des allers-retours Bibliothèque/Artiste.
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 48 * 1024 * 1024; // 48 Mo max
+  PaintingBinding.instance.imageCache.maximumSize = 150; // 150 images max
 
   // Parallélisation du démarrage à froid : préférences, orientation portrait et audio mobile
   final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -111,6 +126,43 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
   late bool _showOnboarding;
   late bool _isLoading;
   bool _isCheckingUpdate = false;
+  AudioProvider? _audioProvider;
+  final Set<int> _visitedTabs = <int>{0};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final audio = context.read<AudioProvider>();
+    if (_audioProvider != audio) {
+      _audioProvider?.playbackErrorNotifier.removeListener(_onPlaybackError);
+      _audioProvider?.ghostSelectionNotifier.removeListener(_onGhostSelectionRequested);
+      _audioProvider?.isGhostPickerAttached = false;
+      _audioProvider = audio;
+      _audioProvider?.isGhostPickerAttached = true;
+      _audioProvider?.playbackErrorNotifier.addListener(_onPlaybackError);
+      _audioProvider?.ghostSelectionNotifier.addListener(_onGhostSelectionRequested);
+    }
+  }
+
+  void _onGhostSelectionRequested() {
+    final audio = _audioProvider;
+    if (!mounted || audio == null) return;
+    final request = audio.ghostSelectionNotifier.value;
+    if (request == null || request.isCompleted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || request.isCompleted) return;
+      unawaited(GhostCandidatePickerSheet.show(context, request));
+    });
+  }
+
+  void _onPlaybackError() {
+    final audio = _audioProvider;
+    if (!mounted || audio == null) return;
+    final message = audio.playbackErrorNotifier.value;
+    if (message == null || message.isEmpty) return;
+    audio.playbackErrorNotifier.value = null;
+    AppTheme.showToast(context, message);
+  }
 
   @override
   void initState() {
@@ -178,6 +230,9 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _audioProvider?.playbackErrorNotifier.removeListener(_onPlaybackError);
+    _audioProvider?.ghostSelectionNotifier.removeListener(_onGhostSelectionRequested);
+    _audioProvider?.isGhostPickerAttached = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -234,7 +289,19 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
-      return const Scaffold(backgroundColor: Colors.black, body: Center(child: CircularProgressIndicator(color: Colors.white)));
+      return const Scaffold(
+        backgroundColor: AppTheme.background,
+        body: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: AppTheme.accentPure,
+            ),
+          ),
+        ),
+      );
     }
     
     if (_showOnboarding) {
@@ -247,6 +314,7 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
     final activeView = context.select<AudioProvider, AppView>((a) => a.activeAppView);
     final canPopRoot = context.select<AudioProvider, bool>((a) => a.canPopRoot);
     final activeIndex = _viewToIndex(activeView);
+    _visitedTabs.add(activeIndex);
 
     return PopScope(
       canPop: canPopRoot,
@@ -272,16 +340,20 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
                       bottom: false,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: IndexedStack(
-                          index: activeIndex,
-                          children: const [
-                            HomeView(),
-                            SearchView(),
-                            ArtistView(),
-                            SettingsView(),
-                            QueueImportView(),
-                            ShareView(),
-                          ],
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification:
+                              ScrollLightPhysics.instance.handleScrollNotification,
+                          child: IndexedStack(
+                            index: activeIndex,
+                            children: [
+                              const HomeView(),
+                              _visitedTabs.contains(1) ? const SearchView() : const SizedBox.shrink(),
+                              activeIndex == 2 ? const ArtistView() : const SizedBox.shrink(),
+                              activeIndex == 3 ? const SettingsView() : const SizedBox.shrink(),
+                              activeIndex == 4 ? const QueueImportView() : const SizedBox.shrink(),
+                              activeIndex == 5 ? const ShareView() : const SizedBox.shrink(),
+                            ],
+                          ),
                         ),
                       ),
                     ),

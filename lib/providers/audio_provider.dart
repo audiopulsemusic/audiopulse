@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' hide SearchController;
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
@@ -18,6 +19,9 @@ import '../services/database_service.dart';
 import '../services/audio_fetch_service.dart';
 import '../services/fuzzy_matcher.dart';
 import '../services/local_artwork_service.dart';
+import '../services/network/cancel_token.dart';
+import '../theme/app_theme.dart';
+import '../widgets/ghost_candidate_picker_sheet.dart';
 import '../models/search_engine_response.dart';
 import '../models/app_view.dart';
 import 'library_controller.dart';
@@ -40,6 +44,9 @@ class AudioProvider extends ChangeNotifier {
 
   // Playback state
   Track? _currentTrack;
+  Color? _currentTrackAccentColor;
+  String _lastAccentCoverUrl = '';
+  final Map<String, Color> _accentPaletteCache = {};
   bool _isPlaying = false;
   Duration _currentPosition = Duration.zero;
   final ValueNotifier<Duration> positionNotifier = ValueNotifier<Duration>(Duration.zero);
@@ -59,6 +66,13 @@ class AudioProvider extends ChangeNotifier {
   // Navigation & Views
   AppView _activeView = AppView.home;
   final ValueNotifier<String?> pendingSearchQuery = ValueNotifier<String?>(null);
+  final ValueNotifier<String?> playbackErrorNotifier = ValueNotifier<String?>(null);
+  final ValueNotifier<GhostResolutionRequest?> ghostSelectionNotifier =
+      ValueNotifier<GhostResolutionRequest?>(null);
+  bool isGhostPickerAttached = false;
+
+  @visibleForTesting
+  Future<List<Track>> Function(String query)? debugGhostCandidateOverride;
   Artist? _selectedArtist;
   bool _isArtistLibraryOnly = false;
   AppView _artistReturnView = AppView.search;
@@ -93,6 +107,9 @@ class AudioProvider extends ChangeNotifier {
   int _playbackTransitionId = 0;
   int? _handledCompletionTransitionId;
   String? _currentStreamUrl;
+  CancelToken? _activePlayToken;
+  CancelToken? _albumLoadToken;
+  int _albumLoadGeneration = 0;
 
   bool get isLoadingStream => _isLoadingStream;
   String? get loadingTrackId => _loadingTrackId;
@@ -264,6 +281,9 @@ class AudioProvider extends ChangeNotifier {
       if (tracks.isNotEmpty && _currentTrack == null) {
         _currentTrack = tracks.first;
         _queueIndex = 0;
+      }
+      if (_currentTrack != null) {
+        _refreshCurrentTrackAccentColor(_currentTrack!);
       }
       _syncHandlerQueue();
       notifyListeners();
@@ -446,6 +466,7 @@ class AudioProvider extends ChangeNotifier {
 
   // Getters
   Track? get currentTrack => _currentTrack;
+  Color? get currentTrackAccentColor => _currentTrackAccentColor;
   bool get isPlaying => _isPlaying;
   Duration get currentPosition => _currentPosition;
   Duration get duration => _duration;
@@ -540,10 +561,14 @@ class AudioProvider extends ChangeNotifier {
 
   // Navigation Setters
   void setActiveView(dynamic view) {
+    final prevView = _activeView;
     if (view is AppView) {
       _activeView = view;
     } else if (view is String) {
       _activeView = AppView.fromString(view);
+    }
+    if (prevView == AppView.search && _activeView != AppView.search) {
+      searchController.cancelActiveSearch();
     }
     if (_activeView != AppView.artist) {
       _isArtistLibraryOnly = false;
@@ -660,40 +685,70 @@ class AudioProvider extends ChangeNotifier {
       track.source == 'apple_import' ||
       (track.audioUrl.isEmpty && track.coverUrl.isEmpty);
 
-  Future<Track?> _resolveGhostTrack(Track track) async {
-    Track? officialTrack;
-    try {
-      final query = buildGhostSearchQuery(track);
-      final candidates = await _fetchService.searchInnerTubeMusicTracks(
-        query,
-        limit: 20,
-      );
-      if (kDebugMode) {
-        debugPrint('[AudioProvider] 👻 Recherche ghost: $query (${candidates.length} candidats)');
-      }
-      for (final candidate in candidates) {
-        if (matchesGhostTriplet(track, candidate)) {
-          officialTrack = candidate;
-          break;
-        }
-      }
-      if (kDebugMode && officialTrack == null) {
-        final preview = candidates
-            .take(3)
-            .map((c) => '${c.artist} - ${c.title} - ${c.album}')
-            .join(' | ');
-        debugPrint(
-          '[AudioProvider] 🚫 Aucun match exact pour '
-          '"${track.artist} - ${track.title} - ${track.album}". '
-          'Top candidats: $preview',
-        );
-      }
-    } catch (e) {
-      if (kDebugMode) debugPrint('[AudioProvider] Erreur lors de la résolution JIT : $e');
+  void _emitPlaybackError(String message) {
+    _streamStatusMessage = message;
+    playbackErrorNotifier.value = message;
+  }
+
+  static String _extractCandidateVideoKey(Track candidate) {
+    final raw = candidate.audioUrl.trim();
+    if (raw.startsWith('yt://')) {
+      final key = raw.substring(5).trim();
+      if (key.isNotEmpty) return key;
     }
+    return candidate.id.trim();
+  }
 
-    if (officialTrack == null) return null;
+  /// Sélectionne et ordonne jusqu'à [maxCount] (3 par défaut) concurrents
+  /// distincts et jouables pour laisser l'utilisateur orienter un titre ghost.
+  @visibleForTesting
+  static List<Track> selectTopGhostCompetitors(
+    Track expected,
+    Iterable<Track> candidates, {
+    int maxCount = 3,
+  }) {
+    if (maxCount <= 0) return const [];
+    final deduped = <String, Track>{};
+    for (final candidate in candidates) {
+      final hasPlayableRef = candidate.audioUrl.trim().isNotEmpty ||
+          RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(candidate.id.trim());
+      if (!hasPlayableRef) continue;
+      final key = _extractCandidateVideoKey(candidate);
+      if (key.isEmpty) continue;
+      final existing = deduped[key];
+      // Conserve en priorité la variante YouTube Music ('music') si doublon vidéo
+      if (existing == null ||
+          (existing.source != 'music' && candidate.source == 'music')) {
+        deduped[key] = candidate;
+      }
+    }
+    if (deduped.isEmpty) return const [];
 
+    final expectedTitle = expected.title.trim();
+    final expectedArtist = expected.artist.trim();
+    final fullQuery = buildGhostSearchQuery(expected);
+
+    final scored = deduped.values.map((c) {
+      final titleScore = expectedTitle.isNotEmpty
+          ? FuzzyMatcher.calculateScore(query: expectedTitle, title: c.title)
+          : FuzzyMatcher.calculateScore(query: fullQuery, title: c.title);
+      final artistScore = expectedArtist.isNotEmpty
+          ? FuzzyMatcher.calculateScore(
+              query: expectedArtist,
+              title: c.artist,
+              subtitle: c.album,
+            )
+          : 0.5;
+      final combined = (titleScore * 0.65) + (artistScore * 0.35);
+      final musicBonus = c.source == 'music' ? 0.03 : 0.0;
+      return (track: c, score: combined + musicBonus);
+    }).toList()
+      ..sort((a, b) => b.score.compareTo(a.score));
+
+    return scored.take(maxCount).map((e) => e.track).toList();
+  }
+
+  Track _applyGhostCandidate(Track originalGhost, Track officialTrack) {
     if (officialTrack.albumId.isNotEmpty) {
       final newAlbum = Album(
         id: officialTrack.albumId,
@@ -709,17 +764,172 @@ class AudioProvider extends ChangeNotifier {
       unawaited(_dbService.saveAlbumsIndex([newAlbum]));
     }
 
-    return track.copyWith(
+    final resolvedAudioUrl = officialTrack.audioUrl.trim().isNotEmpty
+        ? officialTrack.audioUrl
+        : 'yt://${officialTrack.id.trim()}';
+
+    return originalGhost.copyWith(
       title: officialTrack.title,
       artist: officialTrack.artist,
       album: officialTrack.album,
       coverUrl: officialTrack.coverUrl,
-      audioUrl: officialTrack.audioUrl,
-      duration: officialTrack.duration,
-      artistId: officialTrack.artistId.isNotEmpty ? officialTrack.artistId : track.artistId,
-      albumId: officialTrack.albumId.isNotEmpty ? officialTrack.albumId : track.albumId,
-      source: 'music',
+      audioUrl: resolvedAudioUrl,
+      duration: officialTrack.duration > 0
+          ? officialTrack.duration
+          : originalGhost.duration,
+      artistId: officialTrack.artistId.isNotEmpty
+          ? officialTrack.artistId
+          : originalGhost.artistId,
+      albumId: officialTrack.albumId.isNotEmpty
+          ? officialTrack.albumId
+          : originalGhost.albumId,
+      source: officialTrack.source == 'youtube' ? 'youtube' : 'music',
       ambientColor: officialTrack.ambientColor,
+      isExplicit: officialTrack.isExplicit,
+    );
+  }
+
+  Future<({Track? resolved, bool wasCancelledByUser})> _resolveGhostTrack(
+    Track track, {
+    CancelToken? cancelToken,
+    bool allowUserPrompt = false,
+    VoidCallback? onBeforeUserPrompt,
+  }) async {
+    final query = buildGhostSearchQuery(track);
+    final List<Track> collectedCandidates = [];
+
+    // 1. Recherche principale YouTube Music : résolution automatique uniquement si match exact
+    try {
+      final candidates = debugGhostCandidateOverride != null
+          ? await debugGhostCandidateOverride!(query)
+          : await _fetchService.searchInnerTubeMusicTracks(
+              query,
+              limit: 20,
+              cancelToken: cancelToken,
+            );
+      if (cancelToken?.isCancelled == true) {
+        return (resolved: null, wasCancelledByUser: true);
+      }
+      if (kDebugMode) {
+        debugPrint('[AudioProvider] 👻 Recherche ghost: $query (${candidates.length} candidats)');
+      }
+      for (final candidate in candidates) {
+        if (matchesGhostTriplet(track, candidate)) {
+          return (
+            resolved: _applyGhostCandidate(track, candidate),
+            wasCancelledByUser: false,
+          );
+        }
+      }
+      collectedCandidates.addAll(candidates);
+    } catch (e) {
+      if (kDebugMode) debugPrint('[AudioProvider] Erreur lors de la résolution JIT : $e');
+    }
+
+    // 2. Aucun match automatique exact : on complète si besoin jusqu'à 3 concurrents via recherche vidéo
+    if (collectedCandidates.length < 3 &&
+        debugGhostCandidateOverride == null &&
+        cancelToken?.isCancelled != true) {
+      try {
+        final fallbackCandidates = await _fetchService.searchOnlineTracks(
+          query,
+          limit: 5,
+          cancelToken: cancelToken,
+        );
+        if (cancelToken?.isCancelled == true) {
+          return (resolved: null, wasCancelledByUser: true);
+        }
+        collectedCandidates.addAll(fallbackCandidates);
+      } catch (e) {
+        if (kDebugMode) debugPrint('[AudioProvider] Fallback vidéo ghost échoué : $e');
+      }
+    }
+
+    final topCompetitors = selectTopGhostCompetitors(
+      track,
+      collectedCandidates,
+      maxCount: 3,
+    );
+
+    if (topCompetitors.isEmpty || !allowUserPrompt || !isGhostPickerAttached) {
+      return (resolved: null, wasCancelledByUser: false);
+    }
+
+    // 3. Propose les 3 concurrents à l'utilisateur pour orienter le choix
+    onBeforeUserPrompt?.call();
+    final request = GhostResolutionRequest(
+      ghostTrack: track,
+      candidates: topCompetitors,
+    );
+    if (cancelToken != null) {
+      unawaited(cancelToken.trigger.then((_) => request.cancel()));
+    }
+    ghostSelectionNotifier.value = request;
+
+    final chosen = await request.future;
+    if (identical(ghostSelectionNotifier.value, request)) {
+      ghostSelectionNotifier.value = null;
+    }
+    if (_isDisposed || cancelToken?.isCancelled == true || chosen == null) {
+      return (resolved: null, wasCancelledByUser: true);
+    }
+
+    final resolvedTrack = _applyGhostCandidate(track, chosen);
+    unawaited(libraryController.upsertTrack(resolvedTrack).catchError((_) {}));
+    _replaceTrackInState(resolvedTrack);
+    return (resolved: resolvedTrack, wasCancelledByUser: false);
+  }
+
+  /// Extrait une seule fois par morceau la couleur dominante de sa pochette
+  /// (partagée entre `TrackTile` et `FullScreenPlayer`, sans décodage par tuile).
+  void _refreshCurrentTrackAccentColor(Track track) {
+    final coverUrl = track.effectiveCoverUrl;
+    final fallback = AppTheme.parseHexColor(track.ambientColor);
+    if (coverUrl.isEmpty) {
+      _lastAccentCoverUrl = '';
+      _currentTrackAccentColor = fallback;
+      return;
+    }
+    if (coverUrl == _lastAccentCoverUrl && _currentTrackAccentColor != null) {
+      return;
+    }
+    _lastAccentCoverUrl = coverUrl;
+
+    final cached = _accentPaletteCache[coverUrl];
+    if (cached != null) {
+      _currentTrackAccentColor = cached;
+      return;
+    }
+
+    _currentTrackAccentColor = fallback;
+    final localFile = LocalArtworkService.instance.resolveLocalFileSync(coverUrl);
+    if (localFile == null &&
+        (coverUrl.startsWith('/') || coverUrl.startsWith('file://'))) {
+      return;
+    }
+
+    final ImageProvider<Object> baseProvider = localFile != null
+        ? FileImage(localFile)
+        : NetworkImage(LocalArtworkService.normalizeArtworkUrl(coverUrl));
+
+    final targetCover = coverUrl;
+    unawaited(
+      ColorScheme.fromImageProvider(
+        provider: ResizeImage(baseProvider, width: 48, height: 48),
+        brightness: Brightness.dark,
+      ).timeout(const Duration(seconds: 2)).then((scheme) {
+        if (_isDisposed) return;
+        final extracted = scheme.primary;
+        if (_accentPaletteCache.length >= 60) {
+          _accentPaletteCache.remove(_accentPaletteCache.keys.first);
+        }
+        _accentPaletteCache[targetCover] = extracted;
+        if (_lastAccentCoverUrl == targetCover &&
+            _currentTrackAccentColor != extracted) {
+          _currentTrackAccentColor = extracted;
+          notifyListeners();
+        }
+      }).catchError((_) {}),
     );
   }
 
@@ -731,8 +941,11 @@ class AudioProvider extends ChangeNotifier {
     
     if (_isDisposed) return;
 
-    // Every request owns a transition. Older resolutions may finish, but they
-    // can no longer install a source or start playback for the old track.
+    // Every request owns a transition. Cancel the previous network resolution
+    // immediately so rapid zapping never wastes bandwidth or CPU on stale tracks.
+    _activePlayToken?.cancel();
+    final playToken = CancelToken();
+    _activePlayToken = playToken;
     final requestId = ++_currentPlayRequestId;
     final transitionId = ++_playbackTransitionId;
     _handledCompletionTransitionId = null;
@@ -757,26 +970,41 @@ class AudioProvider extends ChangeNotifier {
     }
 
     // --- RÉSOLUTION JUST-IN-TIME (Fantômes Apple Music / CSV) ---
-    // Exécutée avant toute sélection pour ne rien sélectionner si le triplet exact ne matche pas.
+    // Exécutée avant toute sélection : auto si match exact, sinon sous-liste de 3 concurrents.
     if (_needsGhostResolution(effectiveTrack)) {
       _isLoadingStream = true;
       _loadingTrackId = effectiveTrack.id;
       _streamStatusMessage = 'Résolution haute qualité...';
       notifyListeners();
 
-      final resolvedGhost = await _resolveGhostTrack(effectiveTrack);
+      final ghostOutcome = await _resolveGhostTrack(
+        effectiveTrack,
+        cancelToken: playToken,
+        allowUserPrompt: true,
+        onBeforeUserPrompt: () {
+          if (_isDisposed || requestId != _currentPlayRequestId) return;
+          _isLoadingStream = false;
+          _loadingTrackId = null;
+          _streamStatusMessage = '';
+          notifyListeners();
+        },
+      );
 
       if (_isDisposed || requestId != _currentPlayRequestId || transitionId != _playbackTransitionId) return;
 
-      if (resolvedGhost == null) {
+      if (ghostOutcome.resolved == null) {
         _isLoadingStream = false;
         _loadingTrackId = null;
-        _streamStatusMessage = '';
+        if (!ghostOutcome.wasCancelledByUser) {
+          _emitPlaybackError('Connexion trop faible ou titre introuvable.');
+        } else {
+          _streamStatusMessage = '';
+        }
         notifyListeners();
         return;
       }
 
-      effectiveTrack = resolvedGhost;
+      effectiveTrack = ghostOutcome.resolved!;
     }
 
     final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
@@ -811,6 +1039,7 @@ class AudioProvider extends ChangeNotifier {
     }
 
     _currentTrack = effectiveTrack;
+    _refreshCurrentTrackAccentColor(effectiveTrack);
     _currentPosition = Duration.zero;
     positionNotifier.value = Duration.zero;
     _duration = Duration(seconds: effectiveTrack.duration > 0 ? effectiveTrack.duration : 200);
@@ -867,7 +1096,12 @@ class AudioProvider extends ChangeNotifier {
         audioHandler?.notifyTrackLoading(mediaItem);
       }
 
-      final sourceLoaded = await _loadSourceWithRetry(effectiveTrack, mediaItem, requestId);
+      final sourceLoaded = await _loadSourceWithRetry(
+        effectiveTrack,
+        mediaItem,
+        requestId,
+        playToken,
+      );
       if (!sourceLoaded) {
         if (requestId == _currentPlayRequestId) {
           audioHandler?.clearTransitionState();
@@ -920,13 +1154,19 @@ class AudioProvider extends ChangeNotifier {
   void _startBackgroundCache(Track track) {}
 
   /// Résout puis charge la source audio de façon résiliente avec annulation immédiate si un autre morceau est cliqué.
-  Future<bool> _loadSourceWithRetry(Track track, MediaItem? mediaItem, int requestId) async {
-    if (_isDisposed || requestId != _currentPlayRequestId) return false;
+  Future<bool> _loadSourceWithRetry(
+    Track track,
+    MediaItem? mediaItem,
+    int requestId,
+    CancelToken playToken,
+  ) async {
+    if (_isDisposed || requestId != _currentPlayRequestId || playToken.isCancelled) return false;
     try {
       final resolveSw = Stopwatch()..start();
       final source = await _fetchService.resolveAudioSource(
         track,
         tag: mediaItem,
+        cancelToken: playToken,
         onBitrateResolved: (bitrate) {
           if (_isDisposed || requestId != _currentPlayRequestId) return;
           bool changed = false;
@@ -954,7 +1194,7 @@ class AudioProvider extends ChangeNotifier {
       if (_isDisposed || requestId != _currentPlayRequestId) return false;
       
       if (source == null) {
-        _streamStatusMessage = 'Morceau indisponible ou restreint';
+        _emitPlaybackError('Flux indisponible (connexion faible ou titre restreint).');
         notifyListeners();
         if (kDebugMode && AudioPlayerService.enableAudioLogs) {
           debugPrint('[AudioProvider] ❌ Impossible de résoudre le flux natif pour "${track.title}" (${track.id}).');
@@ -974,7 +1214,7 @@ class AudioProvider extends ChangeNotifier {
       if (kDebugMode && AudioPlayerService.enableAudioLogs) {
         debugPrint('[AudioProvider] ⚠️ Erreur native de lecture pour ${track.title}: $e\n$st');
       }
-      _streamStatusMessage = 'Erreur technique de lecture';
+      _emitPlaybackError('Impossible de démarrer la lecture (connexion faible).');
       notifyListeners();
       return false;
     }
@@ -1205,6 +1445,11 @@ class AudioProvider extends ChangeNotifier {
     if (searchController.status == SearchStatus.error) {
       throw searchController.error!;
     }
+    if (searchController.status != SearchStatus.success &&
+        searchController.status != SearchStatus.empty) {
+      // Annulé par changement d'onglet ou nouvelle requête : aucune écriture SQLite ni rebuild inutile.
+      return SearchEngineResponse.empty();
+    }
     final results = searchController.results;
     _lastSearchResults = results;
 
@@ -1395,14 +1640,25 @@ class AudioProvider extends ChangeNotifier {
     if (_needsGhostResolution(targetToDownload)) {
       _downloadProgress[trackId] = 0.0;
       notifyListeners();
-      final resolvedGhost = await _resolveGhostTrack(targetToDownload);
+      final ghostOutcome = await _resolveGhostTrack(
+        targetToDownload,
+        allowUserPrompt: true,
+        onBeforeUserPrompt: () {
+          if (_isDisposed) return;
+          _downloadProgress.remove(trackId);
+          notifyListeners();
+        },
+      );
       if (_isDisposed) return;
-      if (resolvedGhost == null) {
+      if (ghostOutcome.resolved == null) {
         _downloadProgress.remove(trackId);
+        if (!ghostOutcome.wasCancelledByUser) {
+          _emitPlaybackError('Connexion trop faible ou titre introuvable.');
+        }
         notifyListeners();
         return;
       }
-      targetToDownload = resolvedGhost;
+      targetToDownload = ghostOutcome.resolved!;
     }
 
     final downloaded = await downloadController.download(targetToDownload);
@@ -1600,9 +1856,9 @@ class AudioProvider extends ChangeNotifier {
       while (!_isDisposed && cursor < pending.length) {
         var item = pending[cursor++];
         if (_needsGhostResolution(item)) {
-          final resolvedGhost = await _resolveGhostTrack(item);
-          if (resolvedGhost == null || _isDisposed) continue;
-          item = resolvedGhost;
+          final ghostOutcome = await _resolveGhostTrack(item);
+          if (ghostOutcome.resolved == null || _isDisposed) continue;
+          item = ghostOutcome.resolved!;
         }
         final seeded = sharedLocalCover != null &&
                 (item.localCoverPath == null || item.localCoverPath!.isEmpty)
@@ -1663,13 +1919,34 @@ class AudioProvider extends ChangeNotifier {
     if (added) notifyListeners();
   }
 
+  /// Annule immédiatement le chargement d'album/playlist en cours
+  /// (fermeture de modale ou changement d'album).
+  void cancelAlbumLoad() {
+    _albumLoadGeneration++;
+    _albumLoadToken?.cancel();
+    _albumLoadToken = null;
+    if (_isLoadingAlbumTracks) {
+      _isLoadingAlbumTracks = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> loadAlbumTracks(Track track) async {
+    _albumLoadToken?.cancel();
+    final token = CancelToken();
+    _albumLoadToken = token;
+    final gen = ++_albumLoadGeneration;
+
     _isLoadingAlbumTracks = true;
     _currentAlbumTracks = [];
     notifyListeners();
 
     try {
-      final result = await _fetchService.fetchAlbumDetailsAndTracks(track);
+      final result = await _fetchService.fetchAlbumDetailsAndTracks(
+        track,
+        cancelToken: token,
+      );
+      if (_isDisposed || gen != _albumLoadGeneration || token.isCancelled) return;
       _currentAlbumTracks = result.tracks;
 
       if (result.albumName != null && _currentTrack?.id == track.id) {
@@ -1677,11 +1954,16 @@ class AudioProvider extends ChangeNotifier {
         _currentTrack = updated;
         await libraryController.upsertTrack(updated);
       }
+    } on RequestCancelledException {
+      return;
     } catch (e) {
       if (kDebugMode) debugPrint('Error loading album tracks: $e');
     } finally {
-      _isLoadingAlbumTracks = false;
-      notifyListeners();
+      if (!_isDisposed && gen == _albumLoadGeneration && !token.isCancelled) {
+        _isLoadingAlbumTracks = false;
+        _albumLoadToken = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -1728,6 +2010,8 @@ class AudioProvider extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _activePlayToken?.cancel();
+    _albumLoadToken?.cancel();
     unawaited(_posSub?.cancel() ?? Future<void>.value());
     unawaited(_durSub?.cancel() ?? Future<void>.value());
     unawaited(_stateSub?.cancel() ?? Future<void>.value());
@@ -1747,8 +2031,13 @@ class AudioProvider extends ChangeNotifier {
     _visualizerTimer?.cancel();
     positionNotifier.dispose();
     pendingSearchQuery.dispose();
+    playbackErrorNotifier.dispose();
+    ghostSelectionNotifier.value?.cancel();
+    ghostSelectionNotifier.dispose();
     _playerService.dispose();
-    _fetchService.dispose();
+    // Ne pas fermer AudioFetchService.instance ici : c'est un singleton partagé
+    // (ex. entre tests ou recréation de provider) ; fermer ses clients HTTP
+    // le rendrait définitivement inutilisable.
     libraryController.dispose();
     navigationController.dispose();
     downloadController.dispose();

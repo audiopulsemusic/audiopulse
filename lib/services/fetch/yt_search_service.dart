@@ -11,6 +11,7 @@ import '../../models/search_engine_response.dart';
 import '../../models/track.dart';
 import '../../services/fuzzy_matcher.dart';
 import '../database_service.dart';
+import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import 'yt_music_innertube_service.dart';
@@ -73,9 +74,13 @@ class YtSearchService {
   }
 
   /// Search online tracks from YouTube with TTL cache and in-flight request dedup
-  Future<List<Track>> searchOnlineTracks(String query, {int limit = 3}) async {
+  Future<List<Track>> searchOnlineTracks(
+    String query, {
+    int limit = 3,
+    CancelToken? cancelToken,
+  }) async {
     final rawQuery = query;
-    if (rawQuery.isEmpty) return [];
+    if (rawQuery.isEmpty || cancelToken?.isCancelled == true) return [];
 
     final cacheKey = 'youtube:tracks:$rawQuery';
 
@@ -84,6 +89,10 @@ class YtSearchService {
     final cachedAt = _searchCacheTime[cacheKey];
     if (cached != null && cachedAt != null && DateTime.now().difference(cachedAt) < _searchCacheTtl) {
       return cached.length > limit ? cached.take(limit).toList() : cached;
+    }
+
+    if (cancelToken != null) {
+      return await _searchOnlineTracksUncached(rawQuery, limit: limit, cancelToken: cancelToken);
     }
 
     // Deduplicate concurrent identical requests
@@ -116,9 +125,15 @@ class YtSearchService {
     }
   }
 
-  Future<List<Track>> _searchOnlineTracksUncached(String rawQuery, {int limit = 3}) async {
+  Future<List<Track>> _searchOnlineTracksUncached(
+    String rawQuery, {
+    int limit = 3,
+    CancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
     final cacheKey = 'youtube:tracks:$rawQuery';
     final persisted = await DatabaseService.instance.readSearchCache(cacheKey);
+    cancelToken?.throwIfCancelled();
     if (persisted != null) {
       final decoded = jsonDecode(persisted) as List<dynamic>;
       return decoded
@@ -130,9 +145,11 @@ class YtSearchService {
       // Network failures surface as typed errors (so the UI can distinguish
       // "no results" from "service unavailable"); empty results remain valid.
       final videoResults = await NetworkGuard.retryWithBackoff(
+        cancelToken: cancelToken,
         operation: () => _fetchVideos(rawQuery),
         maxAttempts: 2,
       );
+      cancelToken?.throwIfCancelled();
 
       final List<Track> tracks = [];
       for (final video in videoResults.take(limit)) {
@@ -323,9 +340,15 @@ class YtSearchService {
   }
 
   /// Search official YouTube Music tracks via InnerTube WEB_REMIX API
-  Future<List<Track>> searchInnerTubeMusicTracks(String rawQuery, {int limit = 1}) async {
+  Future<List<Track>> searchInnerTubeMusicTracks(
+    String rawQuery, {
+    int limit = 1,
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) return [];
     final cacheKey = 'youtube:innertube_tracks:$rawQuery';
     final persisted = await DatabaseService.instance.readSearchCache(cacheKey);
+    if (cancelToken?.isCancelled == true) return [];
     if (persisted != null) {
       try {
         final list = (jsonDecode(persisted) as List)
@@ -336,7 +359,8 @@ class YtSearchService {
     }
 
     try {
-      final res = await _httpClient.post(
+      final res = await NetworkGuard.postAbortable(
+        _httpClient,
         Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
         headers: const {
           'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
@@ -355,10 +379,13 @@ class YtSearchService {
           'query': rawQuery,
           'params': 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D', // Filter for Songs on YTM
         }),
-      ).timeout(const Duration(seconds: 5));
+        cancelToken: cancelToken,
+        timeout: const Duration(seconds: 9),
+      );
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final data = await NetworkGuard.decodeJsonMapBytes(res.bodyBytes);
+        if (cancelToken?.isCancelled == true) return [];
         final List<Track> tracks = [];
         void extractSongs(dynamic obj) {
           if (obj is Map<String, dynamic>) {
@@ -483,12 +510,17 @@ class YtSearchService {
 
   /// Recherche dédiée d'artistes en parallèle sur la même source YouTube Music InnerTube.
   /// Retourne les artistes officiels (ID, nom, avatar HD, audience) même sur des requêtes courtes ("mj", "jul", etc.).
-  Future<List<Artist>> searchInnerTubeArtists(String rawQuery, {int limit = 5}) async {
+  Future<List<Artist>> searchInnerTubeArtists(
+    String rawQuery, {
+    int limit = 5,
+    CancelToken? cancelToken,
+  }) async {
     final cleanQuery = rawQuery.trim();
-    if (cleanQuery.isEmpty) return [];
+    if (cleanQuery.isEmpty || cancelToken?.isCancelled == true) return [];
 
     final cacheKey = 'youtube:innertube_artists:${cleanQuery.toLowerCase()}';
     final persisted = await DatabaseService.instance.readSearchCache(cacheKey);
+    if (cancelToken?.isCancelled == true) return [];
     if (persisted != null) {
       try {
         final list = (jsonDecode(persisted) as List)
@@ -499,7 +531,8 @@ class YtSearchService {
     }
 
     try {
-      final res = await _httpClient.post(
+      final res = await NetworkGuard.postAbortable(
+        _httpClient,
         Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
         headers: const {
           'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
@@ -518,10 +551,13 @@ class YtSearchService {
           'query': cleanQuery,
           'params': 'EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D', // Filter for Artists on YTM
         }),
-      ).timeout(const Duration(seconds: 5));
+        cancelToken: cancelToken,
+        timeout: const Duration(seconds: 9),
+      );
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final data = await NetworkGuard.decodeJsonMapBytes(res.bodyBytes);
+        if (cancelToken?.isCancelled == true) return [];
         final List<Artist> foundArtists = [];
         final Set<String> seenArtistIds = {};
 
@@ -604,18 +640,32 @@ class YtSearchService {
 
   /// Complete unified search returning artists, albums, and tracks:
   /// Runs Artist search + Song search + YouTube Video search in parallel on the same source.
-  Future<SearchEngineResponse> searchCatalog(String query) async {
+  Future<SearchEngineResponse> searchCatalog(
+    String query, {
+    CancelToken? cancelToken,
+  }) async {
     final rawQuery = query.trim();
-    if (rawQuery.isEmpty) return SearchEngineResponse.empty();
+    if (rawQuery.isEmpty || cancelToken?.isCancelled == true) {
+      return SearchEngineResponse.empty();
+    }
 
     // 1, 2 & 3: Recherche en parallèle (Morceaux YTM + Artistes YTM + Vidéos YouTube)
-    final musicTracksFuture = searchInnerTubeMusicTracks(rawQuery, limit: 3).catchError((_) => <Track>[]);
-    final artistsFuture = searchInnerTubeArtists(rawQuery, limit: 5).catchError((_) => <Artist>[]);
-    final ytTracksFuture = searchOnlineTracks(rawQuery, limit: 5).catchError((_) => <Track>[]);
+    final musicTracksFuture =
+        searchInnerTubeMusicTracks(rawQuery, limit: 3, cancelToken: cancelToken)
+            .catchError((_) => <Track>[]);
+    final artistsFuture =
+        searchInnerTubeArtists(rawQuery, limit: 5, cancelToken: cancelToken)
+            .catchError((_) => <Artist>[]);
+    final ytTracksFuture =
+        searchOnlineTracks(rawQuery, limit: 5, cancelToken: cancelToken)
+            .catchError((_) => <Track>[]);
 
     var musicTracks = await musicTracksFuture;
     final directArtists = await artistsFuture;
     final ytTracks = await ytTracksFuture;
+    if (cancelToken?.isCancelled == true) {
+      return SearchEngineResponse.empty();
+    }
 
     // Si la recherche d'artistes en parallèle a trouvé un artiste majeur (ex: "mj" -> "Michael Jackson")
     // mais que la recherche de chansons par titre n'a pas remonté ses morceaux, on récupère ses top titres
@@ -633,7 +683,14 @@ class YtSearchService {
 
       if (!hasTopArtistInTracks) {
         try {
-          final artistTopTracks = await searchInnerTubeMusicTracks(topArtist.name, limit: 3);
+          final artistTopTracks = await searchInnerTubeMusicTracks(
+            topArtist.name,
+            limit: 3,
+            cancelToken: cancelToken,
+          );
+          if (cancelToken?.isCancelled == true) {
+            return SearchEngineResponse.empty();
+          }
           if (artistTopTracks.isNotEmpty) {
             final enrichedArtistTracks = artistTopTracks.map((t) {
               return t.copyWith(
@@ -703,6 +760,9 @@ class YtSearchService {
     }
 
     // Persist artist avatar immediately if missing
+    if (cancelToken?.isCancelled == true) {
+      return SearchEngineResponse.empty();
+    }
     if (artists.isNotEmpty && artists.first.avatarUrl.isEmpty) {
       final firstArtist = artists.first;
       unawaited(() async {
@@ -710,7 +770,9 @@ class YtSearchService {
           final details = await _innertubeService.getArtistChannelDetails(
             firstArtist.name,
             artistId: firstArtist.id,
+            cancelToken: cancelToken,
           );
+          if (cancelToken?.isCancelled == true) return;
           if (details != null && details.logoUrl.isNotEmpty) {
             await DatabaseService.instance.saveArtistIndex(
               firstArtist.name,
@@ -740,7 +802,13 @@ class YtSearchService {
   }
 
   /// Fetch official album metadata and complete tracklist
-  Future<({String? albumName, List<Track> tracks})> fetchAlbumDetailsAndTracks(Track track) async {
+  Future<({String? albumName, List<Track> tracks})> fetchAlbumDetailsAndTracks(
+    Track track, {
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      return (albumName: null, tracks: <Track>[]);
+    }
     final albumCacheKey = '${track.artist.toLowerCase()}_${(track.album.isNotEmpty ? track.album : track.title).toLowerCase()}';
 
     // Fresh cache hit by track id or album key
@@ -780,7 +848,14 @@ class YtSearchService {
           track.album != "Streaming Web") {
         // Fallback data-driven uniquement quand aucun albumId explicite n'est présent.
         try {
-          final discography = await _innertubeService.getArtistReleasesAndPlaylists(track.artist, artistId: track.artistId);
+          final discography = await _innertubeService.getArtistReleasesAndPlaylists(
+            track.artist,
+            artistId: track.artistId,
+            cancelToken: cancelToken,
+          );
+          if (cancelToken?.isCancelled == true) {
+            return (albumName: null, tracks: <Track>[]);
+          }
           final matchingAlbums = discography.releases.where((a) {
             final t1 = a.title.toLowerCase();
             final t2 = track.album.toLowerCase();
@@ -802,9 +877,10 @@ class YtSearchService {
         // Resolve official album browseId via YouTube Music InnerTube Albums search
         try {
           final query = '${track.artist} ${track.album}'.trim();
-          final ytmSearch = await _httpClient.post(
+          final ytmSearch = await NetworkGuard.postAbortable(
+            _httpClient,
             Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
-            headers: {
+            headers: const {
               'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
               'Content-Type': 'application/json',
               'Origin': 'https://music.youtube.com',
@@ -821,10 +897,15 @@ class YtSearchService {
               'query': query,
               'params': 'EgWKAQIYAWoKEAkQBRAKEAMQBA%3D%3D', // Albums
             }),
-          ).timeout(const Duration(seconds: 6));
+            cancelToken: cancelToken,
+            timeout: const Duration(seconds: 6),
+          );
 
           if (ytmSearch.statusCode == 200) {
-            final data = jsonDecode(ytmSearch.body) as Map<String, dynamic>;
+            final data = await NetworkGuard.decodeJsonMapBytes(ytmSearch.bodyBytes);
+            if (cancelToken?.isCancelled == true) {
+              return (albumName: null, tracks: <Track>[]);
+            }
             final targetLower = track.album.toLowerCase().trim();
             void findBrowseId(dynamic obj) {
               if (obj is Map<String, dynamic>) {
@@ -901,9 +982,10 @@ class YtSearchService {
                 ? resolvedBrowseId
                 : (isMprebAlbum || rawId.startsWith('VL') ? rawId : 'VL$cleanPlId');
 
-            final res = await _httpClient.post(
+            final res = await NetworkGuard.postAbortable(
+              _httpClient,
               Uri.parse('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false'),
-              headers: {
+              headers: const {
                 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
                 'Content-Type': 'application/json',
                 'Origin': 'https://music.youtube.com',
@@ -919,10 +1001,15 @@ class YtSearchService {
                 },
                 'browseId': browseId,
               }),
-            ).timeout(const Duration(seconds: 6));
+              cancelToken: cancelToken,
+              timeout: const Duration(seconds: 6),
+            );
 
             if (res.statusCode == 200) {
-              final data = jsonDecode(res.body) as Map<String, dynamic>;
+              final data = await NetworkGuard.decodeJsonMapBytes(res.bodyBytes);
+              if (cancelToken?.isCancelled == true) {
+                return (albumName: null, tracks: <Track>[]);
+              }
               final contentsNode = data['contents'];
               final List<({String title, String artist, int duration, bool isExplicit, String vId})> rawItems = [];
 
@@ -985,6 +1072,9 @@ class YtSearchService {
 
               // Process 100% of album tracks with safety search when ID is missing or shared
               for (int idx = 0; idx < rawItems.length; idx++) {
+                if (cancelToken?.isCancelled == true) {
+                  return (albumName: null, tracks: <Track>[]);
+                }
                 final item = rawItems[idx];
                 String finalVid = item.vId;
                 int finalDuration = item.duration;
@@ -993,7 +1083,11 @@ class YtSearchService {
                 if (isAmbiguousId) {
                   try {
                     final query = '${item.artist.isNotEmpty ? item.artist : track.artist} ${item.title}'.trim();
-                    final searchResults = await searchInnerTubeMusicTracks(query, limit: 5);
+                    final searchResults = await searchInnerTubeMusicTracks(
+                      query,
+                      limit: 5,
+                      cancelToken: cancelToken,
+                    );
 
                     if (searchResults.isNotEmpty) {
                       final targetTitle = item.title.toLowerCase().trim();

@@ -203,6 +203,10 @@ void main() {
 
   testWidgets('BottomNavBar embeds MiniPlayer without status text and shows spinner in Play button while loading',
       (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
     final provider = _FakeUiAudioProvider()
       ..fakeTrack = explicitYtTrack
       ..fakeLoadingStream = true
@@ -220,8 +224,10 @@ void main() {
     );
     await tester.pump();
 
+    expect(tester.takeException(), isNull);
     expect(find.text('Neon Drift'), findsOneWidget);
     expect(find.text('Connexion au flux...'), findsNothing);
+    expect(find.byTooltip('Consommation RAM actuelle'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 

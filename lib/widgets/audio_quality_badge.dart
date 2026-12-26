@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../models/track.dart';
+import '../theme/app_theme.dart';
 
-/// Compact audiophile badge (`ECO`, `HQ`, `HI-FI`) displayed on track tiles
-/// and action modals once a track's true audio bitrate has been measured.
+/// Compact audiophile badge (`ECO`, `HQ`, `HI-FI`) styled in the
+/// monochrome Black Card hierarchy once a track's true audio bitrate is measured.
 class AudioQualityBadge extends StatelessWidget {
   final int bitrate;
   final EdgeInsetsGeometry margin;
@@ -20,27 +21,27 @@ class AudioQualityBadge extends StatelessWidget {
     switch (tier) {
       case AudioQualityTier.eco:
         return (
-          background: const Color(0x26F59E0B),
-          border: const Color(0x59F59E0B),
-          text: const Color(0xFFFBBF24),
+          background: const Color(0x0DFFFFFF),
+          border: const Color(0x24FFFFFF),
+          text: AppTheme.textSecondary,
         );
       case AudioQualityTier.hq:
         return (
-          background: const Color(0x268B5CF6),
-          border: const Color(0x598B5CF6),
-          text: const Color(0xFFA78BFA),
+          background: const Color(0x1CFFFFFF),
+          border: const Color(0x47FFFFFF),
+          text: AppTheme.textPrimary,
         );
       case AudioQualityTier.hifi:
         return (
-          background: const Color(0x2610B981),
-          border: const Color(0x6610B981),
-          text: const Color(0xFF34D399),
+          background: AppTheme.accentPure,
+          border: AppTheme.accentPure,
+          text: AppTheme.inkInverse,
         );
       case AudioQualityTier.unmeasured:
         return (
           background: Colors.transparent,
           border: Colors.transparent,
-          text: Colors.white54,
+          text: AppTheme.textMuted,
         );
     }
   }
@@ -69,7 +70,7 @@ class AudioQualityBadge extends StatelessWidget {
         style: TextStyle(
           fontSize: 8.5,
           fontWeight: FontWeight.w900,
-          letterSpacing: 0.35,
+          letterSpacing: 0.4,
           color: palette.text,
           height: 1.0,
         ),

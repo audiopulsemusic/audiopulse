@@ -52,6 +52,15 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
   List<String> _releases = [];
   String _errorMessage = '';
   bool _isPaused = false;
+  bool _isImportActive = false;
+
+  @override
+  void dispose() {
+    if (_isImportActive) {
+      LibrarySyncService.instance.cancel();
+    }
+    super.dispose();
+  }
 
   Future<void> _startScan() async {
     setState(() {
@@ -115,6 +124,7 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
       _currentIndex = 0;
       _currentArtist = _releases.firstOrNull ?? '';
       _isPaused = false;
+      _isImportActive = true;
     });
 
     // Appel du véritable moteur de synchronisation en arrière-plan
@@ -129,6 +139,7 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
         }
       },
     );
+    _isImportActive = false;
 
     if (!mounted) return;
     try {
@@ -196,13 +207,14 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: (isCsv ? AppTheme.accentEmerald : AppTheme.primaryPink).withValues(alpha: 0.12),
+            color: const Color(0x14FFFFFF),
             shape: BoxShape.circle,
+            border: Border.all(color: AppTheme.borderMedium, width: 0.8),
           ),
           child: Icon(
             isCsv ? LucideIcons.file_spreadsheet : LucideIcons.eighth_notes,
             size: 40,
-            color: isCsv ? AppTheme.accentEmerald : AppTheme.primaryPink,
+            color: AppTheme.textPrimary,
           ),
         ),
         const SizedBox(height: 24),
@@ -223,7 +235,7 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
           const SizedBox(height: 16),
           Text(
             _errorMessage,
-            style: const TextStyle(fontSize: 13, color: Colors.redAccent),
+            style: const TextStyle(fontSize: 13, color: AppTheme.accentDestructiveSoft),
             textAlign: TextAlign.center,
           ),
         ],
@@ -233,12 +245,7 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
           height: 50,
           child: ElevatedButton(
             onPressed: _startScan,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: isCsv ? AppTheme.accentEmerald : AppTheme.primaryPink,
-              foregroundColor: isCsv ? Colors.black : Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              elevation: 0,
-            ),
+            style: AppTheme.primaryCtaStyle(borderRadius: 16),
             child: Text(
               isCsv ? "Choisir un fichier .csv" : "Analyser ma bibliothèque",
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
@@ -261,8 +268,9 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
       mainAxisSize: MainAxisSize.min,
       children: [
         const SizedBox(height: 40),
-        CircularProgressIndicator(
-          color: isCsv ? AppTheme.accentEmerald : AppTheme.primaryPink,
+        const CircularProgressIndicator(
+          color: AppTheme.accentPure,
+          strokeWidth: 2.5,
         ),
         const SizedBox(height: 24),
         Text(
@@ -289,10 +297,11 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppTheme.accentCyan.withValues(alpha: 0.12),
+            color: const Color(0x14FFFFFF),
             shape: BoxShape.circle,
+            border: Border.all(color: AppTheme.borderMedium, width: 0.8),
           ),
-          child: const Icon(LucideIcons.users, size: 40, color: AppTheme.accentCyan),
+          child: const Icon(LucideIcons.users, size: 40, color: AppTheme.textPrimary),
         ),
         const SizedBox(height: 24),
         Text(
@@ -312,12 +321,7 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
           height: 50,
           child: ElevatedButton(
             onPressed: _startImport,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.accentCyan,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              elevation: 0,
-            ),
+            style: AppTheme.primaryCtaStyle(borderRadius: 16),
             child: const Text("Lancer l'importation", style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
           ),
         ),
@@ -347,9 +351,9 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
               height: 80,
               child: CircularProgressIndicator(
                 value: progress > 0 ? progress : null,
-                strokeWidth: 6,
-                backgroundColor: AppTheme.accentCyan.withValues(alpha: 0.2),
-                color: _isPaused ? AppTheme.accentAmber : AppTheme.accentCyan,
+                strokeWidth: 5,
+                backgroundColor: AppTheme.borderLight,
+                color: _isPaused ? AppTheme.textSecondary : AppTheme.accentPure,
               ),
             ),
             Text(
@@ -394,15 +398,24 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
               label: Text(_isPaused ? "Reprendre" : "Pause"),
               style: ElevatedButton.styleFrom(
                 backgroundColor: _isPaused
-                    ? AppTheme.accentEmerald.withValues(alpha: 0.2)
-                    : AppTheme.accentAmber.withValues(alpha: 0.2),
-                foregroundColor: _isPaused ? AppTheme.accentEmerald : AppTheme.accentAmber,
+                    ? AppTheme.accentPure
+                    : const Color(0x16FFFFFF),
+                foregroundColor: _isPaused
+                    ? AppTheme.inkInverse
+                    : AppTheme.textPrimary,
                 elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: _isPaused ? AppTheme.accentPure : AppTheme.borderMedium,
+                  ),
+                ),
               ),
             ),
             const SizedBox(width: 16),
             ElevatedButton.icon(
               onPressed: () {
+                _isImportActive = false;
                 LibrarySyncService.instance.cancel();
                 setState(() {
                   _currentStep = ImportStep.success;
@@ -410,10 +423,9 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
               },
               icon: const Icon(LucideIcons.square, size: 16),
               label: const Text("Arrêter"),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppTheme.accentRed.withValues(alpha: 0.2),
-                foregroundColor: AppTheme.accentRed,
-                elevation: 0,
+              style: AppTheme.destructiveButtonStyle(
+                borderRadius: 12,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               ),
             ),
           ],
@@ -431,10 +443,11 @@ class _AppleMusicImportWizardState extends State<AppleMusicImportWizard> {
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: AppTheme.accentEmerald.withValues(alpha: 0.12),
+            color: const Color(0x1AFFFFFF),
             shape: BoxShape.circle,
+            border: Border.all(color: AppTheme.borderSpecular, width: 0.9),
           ),
-          child: const Icon(LucideIcons.check, size: 40, color: AppTheme.accentEmerald),
+          child: const Icon(LucideIcons.check, size: 40, color: AppTheme.textPrimary),
         ),
         const SizedBox(height: 24),
         const Text(

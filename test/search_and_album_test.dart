@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:audiopulse_flutter/models/album.dart';
 import 'package:audiopulse_flutter/services/audio_fetch_service.dart';
 import 'package:audiopulse_flutter/services/database_service.dart';
 import 'package:audiopulse_flutter/models/track.dart';
@@ -168,6 +169,81 @@ void main() {
 
       final updated = track.copyWith(bitrate: 320);
       expect(updated.bitrate, 320);
+    });
+
+    test('preferDeluxeExtendedAlbums keeps only Deluxe/Extended when standard coexists', () {
+      final releases = <Album>[
+        Album(
+          id: 'alb_std',
+          title: 'Starboy',
+          artist: 'The Weeknd',
+          coverUrl: 'https://example.com/1.jpg',
+          releaseYear: 2016,
+          tracksCount: 12,
+          genre: 'Sortie Officielle',
+          ambientColor: '#111111',
+        ),
+        Album(
+          id: 'alb_dlx',
+          title: 'Starboy (Deluxe)',
+          artist: 'The Weeknd',
+          coverUrl: 'https://example.com/2.jpg',
+          releaseYear: 2023,
+          tracksCount: 12,
+          genre: 'Sortie Officielle',
+          ambientColor: '#111111',
+        ),
+        Album(
+          id: 'alb_ext_std',
+          title: 'After Hours',
+          artist: 'The Weeknd',
+          coverUrl: 'https://example.com/3.jpg',
+          releaseYear: 2020,
+          tracksCount: 12,
+          genre: 'Sortie Officielle',
+          ambientColor: '#111111',
+        ),
+        Album(
+          id: 'alb_ext',
+          title: 'After Hours (Extended Edition)',
+          artist: 'The Weeknd',
+          coverUrl: 'https://example.com/4.jpg',
+          releaseYear: 2020,
+          tracksCount: 12,
+          genre: 'Sortie Officielle',
+          ambientColor: '#111111',
+        ),
+        Album(
+          id: 'alb_solo',
+          title: 'Dawn FM',
+          artist: 'The Weeknd',
+          coverUrl: 'https://example.com/5.jpg',
+          releaseYear: 2022,
+          tracksCount: 12,
+          genre: 'Sortie Officielle',
+          ambientColor: '#111111',
+        ),
+        Album(
+          id: 'sng_1',
+          title: 'Starboy',
+          artist: 'The Weeknd',
+          coverUrl: 'https://example.com/6.jpg',
+          releaseYear: 2016,
+          tracksCount: 1,
+          genre: 'Single',
+          ambientColor: '#111111',
+        ),
+      ];
+
+      final filtered = YtMusicInnertubeService.preferDeluxeExtendedAlbums(releases);
+      final ids = filtered.map((a) => a.id).toSet();
+
+      expect(ids.contains('alb_dlx'), isTrue);
+      expect(ids.contains('alb_std'), isFalse);
+      expect(ids.contains('alb_ext'), isTrue);
+      expect(ids.contains('alb_ext_std'), isFalse);
+      expect(ids.contains('alb_solo'), isTrue);
+      expect(ids.contains('sng_1'), isTrue);
     });
   });
 }

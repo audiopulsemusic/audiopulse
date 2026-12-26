@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import '../models/track.dart';
+import '../theme/app_theme.dart';
 import 'audio_quality_badge.dart';
 
-/// Badge compact indiquant la source du morceau (`M` pour YouTube Music, `Y` pour YouTube).
+/// Badge compact monochrome indiquant la source du morceau (`M` pour YouTube Music, `Y` pour YouTube).
 class TrackSourceBadge extends StatelessWidget {
   final String source;
 
@@ -10,24 +11,27 @@ class TrackSourceBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (source == 'apple_import' || source.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final isMusic = source == 'music';
     return Container(
       margin: const EdgeInsets.only(right: 5),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
       decoration: BoxDecoration(
-        color: isMusic ? const Color(0x3306B6D4) : const Color(0x33EF4444),
-        borderRadius: BorderRadius.circular(3),
+        color: isMusic ? const Color(0x1EFFFFFF) : const Color(0x0DFFFFFF),
+        borderRadius: BorderRadius.circular(3.5),
         border: Border.all(
-          color: isMusic ? const Color(0x4D06B6D4) : const Color(0x4DEF4444),
-          width: 0.5,
+          color: isMusic ? const Color(0x47FFFFFF) : const Color(0x1FFFFFFF),
+          width: 0.6,
         ),
       ),
       child: Text(
         isMusic ? 'M' : 'Y',
         style: TextStyle(
-          fontSize: 9,
-          fontWeight: FontWeight.w900,
-          color: isMusic ? const Color(0xFF22D3EE) : const Color(0xFFF87171),
+          fontSize: 8.5,
+          fontWeight: FontWeight.w800,
+          color: isMusic ? AppTheme.textPrimary : AppTheme.textSecondary,
           height: 1.0,
         ),
       ),
@@ -35,7 +39,7 @@ class TrackSourceBadge extends StatelessWidget {
   }
 }
 
-/// Badge compact neutre indiquant un contenu explicite (`E`), sans conflit visuel avec le badge rouge `Y`.
+/// Badge compact neutre indiquant un contenu explicite (`E`).
 class TrackExplicitBadge extends StatelessWidget {
   const TrackExplicitBadge({super.key});
 
@@ -45,15 +49,19 @@ class TrackExplicitBadge extends StatelessWidget {
       margin: const EdgeInsets.only(right: 5),
       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
       decoration: BoxDecoration(
-        color: const Color(0x2EFFFFFF),
-        borderRadius: BorderRadius.circular(3),
+        color: const Color(0x18FFFFFF),
+        borderRadius: BorderRadius.circular(3.5),
+        border: Border.all(
+          color: const Color(0x24FFFFFF),
+          width: 0.5,
+        ),
       ),
       child: const Text(
         'E',
         style: TextStyle(
-          fontSize: 9,
-          fontWeight: FontWeight.w900,
-          color: Colors.white70,
+          fontSize: 8.5,
+          fontWeight: FontWeight.w800,
+          color: AppTheme.textSilver,
           height: 1.0,
         ),
       ),
@@ -69,10 +77,14 @@ class TrackBadgesRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isGhost = track.source == 'apple_import' ||
+        (track.source.isEmpty &&
+            track.audioUrl.isEmpty &&
+            track.coverUrl.isEmpty);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        TrackSourceBadge(source: track.source),
+        if (!isGhost) TrackSourceBadge(source: track.source),
         if (track.isExplicit) const TrackExplicitBadge(),
         if (track.bitrate > 0) AudioQualityBadge(bitrate: track.bitrate),
       ],

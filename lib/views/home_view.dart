@@ -93,6 +93,41 @@ class _HomeViewState extends State<HomeView> {
       _cachedArtistGroups = const {};
   List<String> _cachedSortedArtistNames = const [];
   List<_LibraryAlbumItem> _cachedSortedAlbums = const [];
+  Map<String, String> _cachedArtistAvatars = const {};
+  bool _artistAvatarsLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadArtistAvatars());
+  }
+
+  Future<void> _loadArtistAvatars() async {
+    final avatars = await DatabaseService.instance.getAllArtistAvatars();
+    if (!mounted) return;
+    setState(() {
+      _cachedArtistAvatars = avatars;
+      _artistAvatarsLoaded = true;
+    });
+  }
+
+  String _lookupCachedAvatar(String artistName, String trackAvatarUrl) {
+    if (trackAvatarUrl.isNotEmpty) return trackAvatarUrl;
+    final lower = artistName.trim().toLowerCase();
+    final direct = _cachedArtistAvatars[lower];
+    if (direct != null && direct.isNotEmpty) return direct;
+    final normalized = FuzzyMatcher.normalize(artistName);
+    return _cachedArtistAvatars[normalized] ?? '';
+  }
+
+  void _recordResolvedAvatar(String artistName, String avatarUrl) {
+    if (avatarUrl.isEmpty) return;
+    final next = Map<String, String>.from(_cachedArtistAvatars);
+    next[artistName.trim().toLowerCase()] = avatarUrl;
+    final normalized = FuzzyMatcher.normalize(artistName);
+    if (normalized.isNotEmpty) next[normalized] = avatarUrl;
+    _cachedArtistAvatars = next;
+  }
 
   void _ensureDerivedLibraryLists(List<Track> allTracks) {
     if (identical(allTracks, _lastAllTracks) &&
@@ -231,24 +266,19 @@ class _HomeViewState extends State<HomeView> {
                 tagLabel: 'BIBLIOTHÈQUE UNIFIÉE',
                 title: 'Bibliothèque',
                 subtitle: 'Vos musiques, artistes et albums sauvegardés et hors-ligne.',
-                accentColor: AppTheme.accentEmerald,
-                secondaryColor: AppTheme.accentCyan,
                 trailing: Text(
                   '${allTracks.length} titres',
                   style: const TextStyle(
                     fontSize: 10,
-                    color: AppTheme.textSecondary,
-                    fontWeight: FontWeight.bold,
+                    color: AppTheme.textSilver,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
                   ),
                 ),
               ),
               const SizedBox(height: 16),
               Container(
-                decoration: BoxDecoration(
-                  color: AppTheme.surfaceInput,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0x26FFFFFF)),
-                ),
+                decoration: AppTheme.polishedGlassPill(),
                 child: TextField(
                   onChanged: (val) => setState(() => _searchQuery = val),
                   onSubmitted: (val) {
@@ -258,7 +288,7 @@ class _HomeViewState extends State<HomeView> {
                     }
                   },
                   textInputAction: TextInputAction.search,
-                  style: const TextStyle(fontSize: 13, color: Colors.white),
+                  style: const TextStyle(fontSize: 13, color: AppTheme.textPrimary),
                   decoration: InputDecoration(
                     hintText: 'Rechercher dans votre bibliothèque...',
                     hintStyle: const TextStyle(
@@ -268,7 +298,7 @@ class _HomeViewState extends State<HomeView> {
                     prefixIcon: const Icon(
                       LucideIcons.search,
                       size: 16,
-                      color: AppTheme.accentEmerald,
+                      color: AppTheme.textSilver,
                     ),
                     suffixIcon: _searchQuery.isNotEmpty
                         ? Row(
@@ -282,7 +312,7 @@ class _HomeViewState extends State<HomeView> {
                                 icon: const Icon(
                                   LucideIcons.globe,
                                   size: 16,
-                                  color: AppTheme.primaryPink,
+                                  color: AppTheme.textPrimary,
                                 ),
                               ),
                               IconButton(
@@ -350,7 +380,7 @@ class _HomeViewState extends State<HomeView> {
                       size: 36,
                       color: _searchQuery.isEmpty
                           ? AppTheme.textMuted.withValues(alpha: 0.5)
-                          : AppTheme.primaryPink.withValues(alpha: 0.8),
+                          : AppTheme.textSilver,
                     ),
                     const SizedBox(height: 12),
                     Text(
@@ -390,16 +420,11 @@ class _HomeViewState extends State<HomeView> {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppTheme.primaryPink,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
+                        style: AppTheme.primaryCtaStyle(
+                          borderRadius: 14,
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
+                            horizontal: 18,
+                            vertical: 11,
                           ),
                         ),
                       ),
@@ -432,22 +457,22 @@ class _HomeViewState extends State<HomeView> {
                   icon: const Icon(
                     LucideIcons.search,
                     size: 14,
-                    color: AppTheme.primaryPink,
+                    color: AppTheme.textPrimary,
                   ),
                   label: Text(
                     'Rechercher "$_searchQuery" dans le catalogue en ligne',
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
-                      color: AppTheme.primaryPink,
+                      color: AppTheme.textPrimary,
                     ),
                   ),
                   style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    backgroundColor: const Color(0x1AEC4899),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+                    backgroundColor: const Color(0x14FFFFFF),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
-                      side: const BorderSide(color: Color(0x33EC4899)),
+                      side: const BorderSide(color: AppTheme.borderMedium, width: 0.8),
                     ),
                   ),
                 ),
@@ -478,19 +503,13 @@ class _HomeViewState extends State<HomeView> {
     return Expanded(
       child: GestureDetector(
         onTap: () => setState(() => _activeFilter = keyName),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? const Color(0x3310B981)
-                : const Color(0x1AFFFFFF),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: isSelected
-                  ? AppTheme.accentEmerald
-                  : const Color(0x22FFFFFF),
-              width: isSelected ? 1.2 : 0.8,
-            ),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(vertical: 9.5, horizontal: 8),
+          decoration: AppTheme.polishedGlassPill(
+            isActive: isSelected,
+            highContrastActive: true,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -498,7 +517,7 @@ class _HomeViewState extends State<HomeView> {
               Icon(
                 icon,
                 size: 13,
-                color: isSelected ? AppTheme.accentEmerald : AppTheme.textMuted,
+                color: isSelected ? AppTheme.inkInverse : AppTheme.textSecondary,
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -508,8 +527,9 @@ class _HomeViewState extends State<HomeView> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
-                    color: isSelected ? Colors.white : AppTheme.textSecondary,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color: isSelected ? AppTheme.inkInverse : AppTheme.textSecondary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
               ),
@@ -545,13 +565,19 @@ class _HomeViewState extends State<HomeView> {
                       );
                     }
                   },
+                  style: IconButton.styleFrom(
+                    backgroundColor: const Color(0x18FFFFFF),
+                    side: const BorderSide(color: Color(0x2EFFFFFF), width: 0.8),
+                    shape: const CircleBorder(),
+                  ),
                   icon: const Icon(
                     LucideIcons.shuffle,
-                    size: 16,
-                    color: AppTheme.accentEmerald,
+                    size: 15,
+                    color: AppTheme.textSilver,
                   ),
                   tooltip: 'Lecture aléatoire',
                 ),
+                const SizedBox(width: 6),
                 IconButton(
                   onPressed: () {
                     if (tracksToPlay.isNotEmpty) {
@@ -561,10 +587,13 @@ class _HomeViewState extends State<HomeView> {
                       );
                     }
                   },
+                  style: IconButton.styleFrom(
+                    backgroundColor: AppTheme.accentPure,
+                  ),
                   icon: const Icon(
                     LucideIcons.play,
-                    size: 16,
-                    color: AppTheme.primaryPink,
+                    size: 15,
+                    color: AppTheme.inkInverse,
                   ),
                   tooltip: 'Tout lire',
                 ),
@@ -608,94 +637,99 @@ class _HomeViewState extends State<HomeView> {
         '${sortedArtistNames.length} ${sortedArtistNames.length > 1 ? "artistes" : "artiste"}',
         allFilteredTracks,
       ),
-      SliverList(
+      SliverFixedExtentList(
+        itemExtent: 76.0,
         delegate: SliverChildBuilderDelegate(
-          (context, idx) {
-            if (idx.isOdd) return const SizedBox(height: 10);
-            final itemIndex = idx ~/ 2;
+          (context, itemIndex) {
             final artistName = sortedArtistNames[itemIndex];
             final group = artistGroups[artistName]!;
+            final resolvedAvatarUrl =
+                _lookupCachedAvatar(artistName, group.avatarUrl);
 
-            return Container(
-              decoration: BoxDecoration(
-                color: const Color(0x660E121B),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0x1FFFFFFF)),
-              ),
-              child: InkWell(
-                onTap: () {
-                  context.read<AudioProvider>().selectArtistAndNavigate(
-                    Artist(
-                      id: group.artistId.isNotEmpty
-                          ? group.artistId
-                          : 'lib_artist_${artistName.toLowerCase()}',
-                      name: artistName,
-                      avatarUrl: group.avatarUrl,
-                      bannerUrl: '',
-                      bio: '',
-                      isFollowing: false,
-                      tracks: group.tracks,
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Container(
+                decoration: AppTheme.polishedGlassPill(
+                  borderRadius: 16,
+                  borderColor: AppTheme.borderLight,
+                ),
+                child: InkWell(
+                  onTap: () {
+                    context.read<AudioProvider>().selectArtistAndNavigate(
+                      Artist(
+                        id: group.artistId.isNotEmpty
+                            ? group.artistId
+                            : 'lib_artist_${artistName.toLowerCase()}',
+                        name: artistName,
+                        avatarUrl: resolvedAvatarUrl,
+                        bannerUrl: '',
+                        bio: '',
+                        isFollowing: false,
+                        tracks: group.tracks,
+                      ),
+                      libraryOnly: true,
+                      returnView: AppView.home,
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(16),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    libraryOnly: true,
-                    returnView: AppView.home,
-                  );
-                },
-                borderRadius: BorderRadius.circular(16),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      _ArtistAvatarWidget(
-                        key: ValueKey(
-                          'lib_artist_${artistName.toLowerCase()}',
+                    child: Row(
+                      children: [
+                        _ArtistAvatarWidget(
+                          key: ValueKey(
+                            'lib_artist_${artistName.toLowerCase()}',
+                          ),
+                          artistName: artistName,
+                          artistId: group.artistId,
+                          initialAvatarUrl: resolvedAvatarUrl,
+                          avatarsLoaded: _artistAvatarsLoaded,
+                          onAvatarResolved: (url) =>
+                              _recordResolvedAvatar(artistName, url),
+                          size: 44,
                         ),
-                        artistName: artistName,
-                        artistId: group.artistId,
-                        initialAvatarUrl: group.avatarUrl,
-                        size: 44,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              artistName,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                artistName,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            Text(
-                              '${group.tracks.length} ${group.tracks.length > 1 ? "titres" : "titre"}',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppTheme.textMuted,
+                              Text(
+                                '${group.tracks.length} ${group.tracks.length > 1 ? "titres" : "titre"}',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.textMuted,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      const Icon(
-                        LucideIcons.chevron_right,
-                        size: 16,
-                        color: AppTheme.textMuted,
-                      ),
-                    ],
+                        const Icon(
+                          LucideIcons.chevron_right,
+                          size: 16,
+                          color: AppTheme.textMuted,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             );
           },
-          childCount: sortedArtistNames.isNotEmpty
-              ? sortedArtistNames.length * 2 - 1
-              : 0,
+          childCount: sortedArtistNames.length,
         ),
       ),
     ];
@@ -759,12 +793,11 @@ class _LibraryAlbumTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(16),
       child: Container(
         decoration: BoxDecoration(
-          color: isCurrent ? const Color(0x33EC4899) : const Color(0x800E121B),
+          color: isCurrent ? AppTheme.surfaceActive : AppTheme.surfaceCard,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: isCurrent
-                ? AppTheme.primaryPink.withValues(alpha: 0.6)
-                : const Color(0x1AFFFFFF),
+            color: isCurrent ? AppTheme.borderSpecular : AppTheme.borderLight,
+            width: isCurrent ? 1.1 : 0.8,
           ),
         ),
         child: Stack(
@@ -827,11 +860,11 @@ class _LibraryAlbumTile extends StatelessWidget {
                 right: 8,
                 child: CircleAvatar(
                   radius: 12,
-                  backgroundColor: AppTheme.primaryPink,
+                  backgroundColor: AppTheme.accentPure,
                   child: Icon(
                     LucideIcons.volume_2,
                     size: 12,
-                    color: Colors.white,
+                    color: AppTheme.inkInverse,
                   ),
                 ),
               ),
@@ -846,6 +879,8 @@ class _ArtistAvatarWidget extends StatefulWidget {
   final String artistName;
   final String artistId;
   final String initialAvatarUrl;
+  final bool avatarsLoaded;
+  final ValueChanged<String> onAvatarResolved;
   final double size;
 
   const _ArtistAvatarWidget({
@@ -853,6 +888,8 @@ class _ArtistAvatarWidget extends StatefulWidget {
     required this.artistName,
     required this.artistId,
     required this.initialAvatarUrl,
+    required this.avatarsLoaded,
+    required this.onAvatarResolved,
     this.size = 44,
   });
 
@@ -862,13 +899,15 @@ class _ArtistAvatarWidget extends StatefulWidget {
 
 class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
   static final Set<String> _inFlightArtistLookups = <String>{};
+  static final Set<String> _missedArtistLookups = <String>{};
+  static const int _maxConcurrentLookups = 2;
   String _avatarUrl = '';
 
   @override
   void initState() {
     super.initState();
     _avatarUrl = widget.initialAvatarUrl;
-    _resolveAvatar();
+    _maybeFetchMissingAvatar();
   }
 
   @override
@@ -876,43 +915,31 @@ class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
     super.didUpdateWidget(oldWidget);
     if (widget.artistName != oldWidget.artistName) {
       _avatarUrl = widget.initialAvatarUrl;
-      _resolveAvatar();
+      _maybeFetchMissingAvatar();
     } else if (widget.initialAvatarUrl.isNotEmpty &&
         widget.initialAvatarUrl != _avatarUrl) {
       _avatarUrl = widget.initialAvatarUrl;
-    } else if (_avatarUrl.isEmpty) {
-      _resolveAvatar();
+    } else if (_avatarUrl.isEmpty &&
+        widget.avatarsLoaded &&
+        !oldWidget.avatarsLoaded) {
+      _maybeFetchMissingAvatar();
     }
   }
 
-  Future<void> _resolveAvatar() async {
+  Future<void> _maybeFetchMissingAvatar() async {
+    if (_avatarUrl.isNotEmpty || !widget.avatarsLoaded) return;
     final currentArtist = widget.artistName.trim();
-    if (currentArtist.isEmpty) return;
+    if (currentArtist.isEmpty || currentArtist == 'Artiste Inconnu') return;
 
-    // 1. Check local SQLite artists table
-    final existing = await DatabaseService.instance.findArtistByName(
-      currentArtist,
-    );
-    if (existing != null && existing.avatarUrl.isNotEmpty) {
-      // S'assure que l'avatar et la bannière déjà indexés sont bien persistés sur disque
-      if (LocalArtworkService.instance.resolveLocalFileSync(existing.avatarUrl) == null) {
-        unawaited(LocalArtworkService.instance.downloadArtwork(existing.avatarUrl));
-      }
-      if (existing.bannerUrl.isNotEmpty &&
-          LocalArtworkService.instance.resolveLocalFileSync(existing.bannerUrl) == null) {
-        unawaited(LocalArtworkService.instance.downloadArtwork(existing.bannerUrl));
-      }
-      if (mounted && widget.artistName.trim() == currentArtist) {
-        setState(() => _avatarUrl = existing.avatarUrl);
-      }
+    final lookupKey = currentArtist.toLowerCase();
+    // Évite toute tempête CPU/réseau/parsing JSON pendant un scroll rapide
+    if (_missedArtistLookups.contains(lookupKey) ||
+        _inFlightArtistLookups.contains(lookupKey) ||
+        _inFlightArtistLookups.length >= _maxConcurrentLookups) {
       return;
     }
 
-    // 2. Fallback: si l'artiste d'un morceau téléchargé n'a pas encore d'avatar en base,
-    // on le récupère une seule fois en arrière-plan, on met en cache local l'image
-    // et la bannière, puis on persiste dans SQLite.
-    final lookupKey = currentArtist.toLowerCase();
-    if (!_inFlightArtistLookups.add(lookupKey)) return;
+    _inFlightArtistLookups.add(lookupKey);
     try {
       final details = await AudioFetchService.instance.getArtistChannelDetails(
         currentArtist,
@@ -927,11 +954,15 @@ class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
           avatarUrl: details.logoUrl,
           bannerUrl: details.bannerUrl,
         );
+        widget.onAvatarResolved(details.logoUrl);
         if (mounted && widget.artistName.trim() == currentArtist) {
           setState(() => _avatarUrl = details.logoUrl);
         }
+      } else {
+        _missedArtistLookups.add(lookupKey);
       }
     } catch (_) {
+      _missedArtistLookups.add(lookupKey);
     } finally {
       _inFlightArtistLookups.remove(lookupKey);
     }
@@ -951,14 +982,15 @@ class _ArtistAvatarWidgetState extends State<_ArtistAvatarWidget> {
     return Container(
       width: widget.size,
       height: widget.size,
-      decoration: const BoxDecoration(
-        color: Color(0x33EC4899),
+      decoration: BoxDecoration(
+        color: const Color(0x16FFFFFF),
         shape: BoxShape.circle,
+        border: Border.all(color: AppTheme.borderLight, width: 0.8),
       ),
       child: Icon(
         LucideIcons.user,
         size: widget.size * 0.45,
-        color: AppTheme.primaryPink,
+        color: AppTheme.textSilver,
       ),
     );
   }

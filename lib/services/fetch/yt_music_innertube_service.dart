@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../models/album.dart';
 import '../database_service.dart';
+import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import 'yt_utils.dart';
@@ -41,14 +42,24 @@ class YtMusicInnertubeService {
 
   /// Posts to the YouTube Music InnerTube API, raising a typed [NetworkException]
   /// on timeout / connectivity failures instead of silently swallowing them.
-  Future<http.Response> _postYT(String path, String body,
-      {Duration timeout = const Duration(seconds: 6)}) async {
+  Future<http.Response> _postYT(
+    String path,
+    String body, {
+    Duration timeout = const Duration(seconds: 6),
+    CancelToken? cancelToken,
+  }) async {
     try {
-      final res = await _httpClient
-          .post(Uri.parse('https://music.youtube.com$path'),
-              headers: _ytHeaders, body: body)
-          .timeout(timeout);
+      final res = await NetworkGuard.postAbortable(
+        _httpClient,
+        Uri.parse('https://music.youtube.com$path'),
+        headers: _ytHeaders,
+        body: body,
+        cancelToken: cancelToken,
+        timeout: timeout,
+      );
       return NetworkGuard.ensureSuccess(res);
+    } on RequestCancelledException {
+      rethrow;
     } on TimeoutException {
       throw const NetworkTimeoutException();
     } on NetworkException {
@@ -60,18 +71,92 @@ class YtMusicInnertubeService {
     }
   }
 
-  /// Retrieve separated releases and playlists strictly tied to an artist's official catalog
+  static final RegExp _deluxeExtendedSuffixRegex = RegExp(
+    r'\s*(?:[\(\[](?:super\s+deluxe|deluxe|extended)(?:\s+(?:edition|version|cut|mix|reissue|remaster(?:ed)?))?[\)\]]|[-–—]\s*(?:super\s+deluxe|deluxe|extended)(?:\s+(?:edition|version))?|\b(?:super\s+deluxe|deluxe|extended)\s+(?:edition|version)\b)\s*$',
+    caseSensitive: false,
+  );
+
+  static int _editionPriority(String title) {
+    final lower = title.toLowerCase();
+    if (RegExp(r'\bsuper\s+deluxe\b').hasMatch(lower)) return 3;
+    if (RegExp(r'\b(deluxe|extended)\b').hasMatch(lower)) return 2;
+    return 0;
+  }
+
+  static String _albumBaseKey(String title) {
+    var base = title.trim().toLowerCase();
+    String prev;
+    do {
+      prev = base;
+      base = base.replaceFirst(_deluxeExtendedSuffixRegex, '').trim();
+    } while (base != prev);
+    return base.replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+  }
+
+  /// Lorsqu'un même album existe en version standard et en version Deluxe / Extended,
+  /// conserve uniquement la version Deluxe / Extended (les albums sans variante restent intacts).
+  @visibleForTesting
+  static List<Album> preferDeluxeExtendedAlbums(List<Album> releases) {
+    final singles = <Album>[];
+    final grouped = <String, List<Album>>{};
+
+    for (final album in releases) {
+      if (album.genre == 'Single' || album.tracksCount <= 1) {
+        singles.add(album);
+        continue;
+      }
+      final baseKey = _albumBaseKey(album.title);
+      final groupKey = baseKey.isNotEmpty ? baseKey : album.id;
+      (grouped[groupKey] ??= <Album>[]).add(album);
+    }
+
+    final keptAlbums = <Album>[];
+    for (final variants in grouped.values) {
+      if (variants.length == 1) {
+        keptAlbums.add(variants.first);
+        continue;
+      }
+      variants.sort((a, b) {
+        final prioCmp = _editionPriority(b.title).compareTo(_editionPriority(a.title));
+        if (prioCmp != 0) return prioCmp;
+        final yearCmp = b.releaseYear.compareTo(a.releaseYear);
+        if (yearCmp != 0) return yearCmp;
+        return b.tracksCount.compareTo(a.tracksCount);
+      });
+      final bestPrio = _editionPriority(variants.first.title);
+      if (bestPrio > 0) {
+        keptAlbums.add(variants.first);
+      } else {
+        // Aucune variante Deluxe / Extended : conserve les sorties distinctes
+        keptAlbums.addAll(variants);
+      }
+    }
+
+    return [...keptAlbums, ...singles];
+  }
+
+  /// Retrieve separated releases and (optionally) playlists strictly tied to an artist's official catalog
   Future<({List<Album> releases, List<Album> playlists})> getArtistReleasesAndPlaylists(
     String artistName, {
     String artistId = '',
     int limit = 12,
+    bool includePlaylists = false,
+    CancelToken? cancelToken,
   }) async {
     final cleanName = artistName.trim();
-    if (cleanName.isEmpty) return (releases: <Album>[], playlists: <Album>[]);
+    if (cleanName.isEmpty || cancelToken?.isCancelled == true) {
+      return (releases: <Album>[], playlists: <Album>[]);
+    }
 
     final cacheKey = cleanName.toLowerCase();
     if (_artistDiscographyCache.containsKey(cacheKey)) {
-      return _artistDiscographyCache[cacheKey]!;
+      final cached = _artistDiscographyCache[cacheKey]!;
+      if (!includePlaylists && cached.playlists.isNotEmpty) {
+        return (releases: cached.releases, playlists: const <Album>[]);
+      }
+      if (!includePlaylists || cached.playlists.isNotEmpty) {
+        return cached;
+      }
     }
 
     try {
@@ -79,65 +164,80 @@ class YtMusicInnertubeService {
       final List<Album> playlists = [];
       final Set<String> seenIds = {};
 
-      // 1. Interroger YouTube Music InnerTube pour trouver l'ID officiel de l'artiste
-      String? artistBrowseId;
-      final searchBody = jsonEncode({
-        'context': {
-          'client': {
-            'clientName': 'WEB_REMIX',
-            'clientVersion': '1.20240101.01.00',
-            'hl': 'en',
-            'gl': 'US',
-          }
-        },
-        'query': cleanName,
-      });
-      final searchRes = await _postYT('/youtubei/v1/search', searchBody, timeout: const Duration(seconds: 5));
-      final searchJson = NetworkGuard.decodeJsonObject(searchRes);
-      final contents = searchJson['contents']?['tabbedSearchResultsRenderer']?['tabs']?[0]?['tabRenderer']?['content']?['sectionListRenderer']?['contents'] as List? ?? [];
+      // 1. Utilise directement l'artistId officiel connu (UC... / MP...) si présent,
+      // sinon recherche YouTube Music en vérifiant strictement le type Artiste.
+      String? artistBrowseId =
+          (artistId.startsWith('UC') || artistId.startsWith('MP'))
+              ? artistId
+              : null;
 
-      for (final s in contents) {
-        if (s is Map<String, dynamic>) {
-          // 1. Check musicCardShelfRenderer (Top result card for artist)
-          final card = s['musicCardShelfRenderer'];
-          if (card != null) {
-            final nav = card['title']?['runs']?[0]?['navigationEndpoint'] ?? card['navigationEndpoint'];
-            final bId = nav?['browseEndpoint']?['browseId'] as String?;
-            if (bId != null && bId.isNotEmpty) {
-              artistBrowseId = bId;
-              break;
+      if (artistBrowseId == null) {
+        final searchBody = jsonEncode({
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240101.01.00',
+              'hl': 'en',
+              'gl': 'US',
             }
-          }
+          },
+          'query': cleanName,
+        });
+        final searchRes = await _postYT(
+          '/youtubei/v1/search',
+          searchBody,
+          timeout: const Duration(seconds: 5),
+          cancelToken: cancelToken,
+        );
+        final searchJson = await NetworkGuard.decodeJsonMapBytes(searchRes.bodyBytes);
+        final contents = searchJson['contents']?['tabbedSearchResultsRenderer']?['tabs']?[0]?['tabRenderer']?['content']?['sectionListRenderer']?['contents'] as List? ?? [];
 
-          // 2. Check musicShelfRenderer items
-          final items = s['musicShelfRenderer']?['contents'] as List? ?? [];
-          for (final it in items) {
-            final flex = it['musicResponsiveListItemRenderer']?['flexColumns'] as List? ?? [];
-            for (final col in flex) {
-              final runs = col['musicResponsiveListItemFlexColumnRenderer']?['text']?['runs'] as List? ?? [];
-              for (final r in runs) {
-                final nav = r['navigationEndpoint']?['browseEndpoint'];
-                final bId = nav?['browseId'] as String?;
-                final pageType = nav?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType'] as String?;
-                if (bId != null && pageType == 'MUSIC_PAGE_TYPE_ARTIST') {
-                  artistBrowseId = bId;
-                  break;
+        for (final s in contents) {
+          if (s is Map<String, dynamic>) {
+            // 1. Check musicCardShelfRenderer (Top result card — uniquement si c'est bien un artiste)
+            final card = s['musicCardShelfRenderer'];
+            if (card != null) {
+              final nav = card['title']?['runs']?[0]?['navigationEndpoint'] ?? card['navigationEndpoint'];
+              final bId = nav?['browseEndpoint']?['browseId'] as String?;
+              final pageType = nav?['browseEndpoint']?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType'] as String?;
+              if (bId != null &&
+                  bId.isNotEmpty &&
+                  (pageType == 'MUSIC_PAGE_TYPE_ARTIST' || bId.startsWith('UC'))) {
+                artistBrowseId = bId;
+                break;
+              }
+            }
+
+            // 2. Check musicShelfRenderer items
+            final items = s['musicShelfRenderer']?['contents'] as List? ?? [];
+            for (final it in items) {
+              final flex = it['musicResponsiveListItemRenderer']?['flexColumns'] as List? ?? [];
+              for (final col in flex) {
+                final runs = col['musicResponsiveListItemFlexColumnRenderer']?['text']?['runs'] as List? ?? [];
+                for (final r in runs) {
+                  final nav = r['navigationEndpoint']?['browseEndpoint'];
+                  final bId = nav?['browseId'] as String?;
+                  final pageType = nav?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType'] as String?;
+                  if (bId != null && pageType == 'MUSIC_PAGE_TYPE_ARTIST') {
+                    artistBrowseId = bId;
+                    break;
+                  }
                 }
+                if (artistBrowseId != null) break;
               }
               if (artistBrowseId != null) break;
-            }
-            if (artistBrowseId != null) break;
 
-            final navEndpoint = it['musicResponsiveListItemRenderer']?['navigationEndpoint'];
-            final bId = navEndpoint?['browseEndpoint']?['browseId'] as String?;
-            final pageType = navEndpoint?['browseEndpoint']?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType'] as String?;
-            if (bId != null && pageType == 'MUSIC_PAGE_TYPE_ARTIST') {
-              artistBrowseId = bId;
-              break;
+              final navEndpoint = it['musicResponsiveListItemRenderer']?['navigationEndpoint'];
+              final bId = navEndpoint?['browseEndpoint']?['browseId'] as String?;
+              final pageType = navEndpoint?['browseEndpoint']?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType'] as String?;
+              if (bId != null && pageType == 'MUSIC_PAGE_TYPE_ARTIST') {
+                artistBrowseId = bId;
+                break;
+              }
             }
           }
+          if (artistBrowseId != null) break;
         }
-        if (artistBrowseId != null) break;
       }
 
       // 2. Si l'artiste a été trouvé sur YouTube Music, récupérer ses sorties officielles
@@ -154,8 +254,12 @@ class YtMusicInnertubeService {
           },
           'browseId': artistBrowseId,
         });
-        final browseRes = await _postYT('/youtubei/v1/browse', browseBody);
-        final browseJson = NetworkGuard.decodeJsonObject(browseRes);
+        final browseRes = await _postYT(
+          '/youtubei/v1/browse',
+          browseBody,
+          cancelToken: cancelToken,
+        );
+        final browseJson = await NetworkGuard.decodeJsonMapBytes(browseRes.bodyBytes);
 
         // Extraire la bannière et l'avatar HD de l'artiste depuis le header de YouTube Music
         final header = browseJson['header'];
@@ -210,10 +314,22 @@ class YtMusicInnertubeService {
           final headerRuns = shelf['header']?['musicCarouselShelfBasicHeaderRenderer']?['title']?['runs'] as List? ?? [];
           final sectionTitle = headerRuns.map((r) => r['text']).join('').toLowerCase();
 
-          final isAlbumOrSingle = sectionTitle.contains('album') || sectionTitle.contains('single') || sectionTitle.contains('ep') || sectionTitle.contains('release') || sectionTitle.contains('discograph');
+          final isSinglesShelf = sectionTitle.contains('single') || sectionTitle.contains('ep');
+          final isAlbumsShelf = sectionTitle.contains('album') || sectionTitle.contains('release') || sectionTitle.contains('discograph');
+          final isAlbumOrSingle = isAlbumsShelf || isSinglesShelf;
           final isPlaylistSection = sectionTitle.contains('playlist') || sectionTitle.contains('featured') || sectionTitle.contains('sélection') || sectionTitle.contains('mix') || sectionTitle.contains('appears on');
 
-          void parseTwoRow(dynamic it, {required bool isAlbumOrSingle, required bool isPlaylistSection}) {
+          // Économie CPU / RAM / réseau : ignore entièrement les étagères de playlists lorsqu'elles ne sont pas demandées
+          if (!includePlaylists && isPlaylistSection && !isAlbumOrSingle) {
+            continue;
+          }
+
+          void parseTwoRow(
+            dynamic it, {
+            required bool isAlbumOrSingle,
+            required bool isPlaylistSection,
+            required bool fromSinglesShelf,
+          }) {
             final twoRow = it['musicTwoRowItemRenderer'];
             if (twoRow == null) return;
 
@@ -256,8 +372,10 @@ class YtMusicInnertubeService {
               }
             }
 
-            final isSingle = subtitleRuns.any((r) => (r['text'] as String? ?? '').toLowerCase().contains('single'));
-            final isEP = subtitleRuns.any((r) => (r['text'] as String? ?? '').toLowerCase().contains('ep'));
+            final subtitleSaysAlbum = subtitleText.contains('album');
+            final isEP = subtitleRuns.any((r) => (r['text'] as String? ?? '').trim().toLowerCase() == 'ep');
+            final isSingle = subtitleText.contains('single') ||
+                (fromSinglesShelf && !subtitleSaysAlbum && !isEP);
 
             final cleanedTitle = YtUtils.cleanTitle(albumTitle, artist: cleanName);
             final albumObj = Album(
@@ -268,14 +386,18 @@ class YtMusicInnertubeService {
               coverUrl: cover,
               releaseYear: releaseYear,
               tracksCount: isSingle ? 1 : (isEP ? 5 : 12),
-              genre: isSingle ? 'Single' : (isAlbumOrSingle ? 'Sortie Officielle' : 'Playlist Officielle'),
+              genre: isSingle
+                  ? 'Single'
+                  : (isEP
+                      ? 'EP'
+                      : (isAlbumOrSingle ? 'Sortie Officielle' : 'Playlist Officielle')),
               ambientColor: YtUtils.pickAmbientColor(browseId),
             );
 
             if (isAlbumOrSingle) {
               releases.add(albumObj);
             } else if (isPlaylistSection) {
-              playlists.add(albumObj);
+              if (includePlaylists) playlists.add(albumObj);
             } else {
               releases.add(albumObj);
             }
@@ -283,7 +405,12 @@ class YtMusicInnertubeService {
 
           final items = shelf['contents'] as List? ?? [];
           for (final it in items) {
-            parseTwoRow(it, isAlbumOrSingle: isAlbumOrSingle, isPlaylistSection: isPlaylistSection);
+            parseTwoRow(
+              it,
+              isAlbumOrSingle: isAlbumOrSingle,
+              isPlaylistSection: isPlaylistSection,
+              fromSinglesShelf: isSinglesShelf,
+            );
           }
 
           // Charger la discographie intégrale via le bouton officiel "Voir tout" (More / Full Grid)
@@ -295,32 +422,45 @@ class YtMusicInnertubeService {
 
           if (moreBrowseId != null && isAlbumOrSingle) {
             try {
-              final moreRes = await _postYT('/youtubei/v1/browse', jsonEncode({
-                'context': {
-                  'client': {
-                    'clientName': 'WEB_REMIX',
-                    'clientVersion': '1.20240101.01.00',
-                    'hl': 'en',
-                    'gl': 'US',
-                  }
-                },
-                'browseId': moreBrowseId,
-                if (moreParams != null) 'params': moreParams,
-              }), timeout: const Duration(seconds: 5));
-              final moreJson = NetworkGuard.decodeJsonObject(moreRes);
+              final moreRes = await _postYT(
+                '/youtubei/v1/browse',
+                jsonEncode({
+                  'context': {
+                    'client': {
+                      'clientName': 'WEB_REMIX',
+                      'clientVersion': '1.20240101.01.00',
+                      'hl': 'en',
+                      'gl': 'US',
+                    }
+                  },
+                  'browseId': moreBrowseId,
+                  if (moreParams != null) 'params': moreParams,
+                }),
+                timeout: const Duration(seconds: 5),
+                cancelToken: cancelToken,
+              );
+              final moreJson = await NetworkGuard.decodeJsonMapBytes(moreRes.bodyBytes);
               final gridItems = moreJson['contents']?['singleColumnBrowseResultsRenderer']?['tabs']?[0]?['tabRenderer']?['content']?['sectionListRenderer']?['contents']?[0]?['gridRenderer']?['items'] as List? ??
                   moreJson['contents']?['sectionListRenderer']?['contents']?[0]?['gridRenderer']?['items'] as List? ??
                   [];
               for (final git in gridItems) {
-                parseTwoRow(git, isAlbumOrSingle: isAlbumOrSingle, isPlaylistSection: false);
+                parseTwoRow(
+                  git,
+                  isAlbumOrSingle: isAlbumOrSingle,
+                  isPlaylistSection: false,
+                  fromSinglesShelf: isSinglesShelf,
+                );
               }
             } catch (_) {}
           }
         }
       }
 
-      // 2b. Même moteur : Découverte des albums officiels associés aux titres phares de l'artiste
-      final queriesToSearch = [cleanName, '$cleanName album', '$cleanName mixtape'];
+      // 2b. Économie réseau : ne lance les 3 recherches de secours par titres
+      // QUE si la page officielle de l'artiste n'a remonté aucune sortie.
+      final queriesToSearch = releases.isEmpty
+          ? [cleanName, '$cleanName album']
+          : const <String>[];
       for (final q in queriesToSearch) {
         try {
           final artistTracksSearch = await _postYT('/youtubei/v1/search', jsonEncode({
@@ -414,14 +554,33 @@ class YtMusicInnertubeService {
         } catch (_) {}
       }
 
-      // 2c. Fusionner les albums de cet artiste déjà découverts dans la base SQLite locale
+      // 2c. Fusionner uniquement les vraies sorties officielles locales (sans fantômes
+      // local_alb_/album_, sans playlists et sans doublons de titre avec YouTube Music).
       try {
-        final localAlbums = await DatabaseService.instance.getAlbumsByArtist(cleanName, artistId: artistBrowseId ?? '');
+        final seenTitles = <String>{
+          for (final r in releases) r.title.trim().toLowerCase(),
+        };
+        final localAlbums = await DatabaseService.instance.getAlbumsByArtist(
+          cleanName,
+          artistId: artistBrowseId ?? '',
+        );
         for (final loc in localAlbums) {
-          if (!seenIds.contains(loc.id)) {
-            seenIds.add(loc.id);
-            releases.add(loc);
+          final isGhostOrSynthetic = loc.id.startsWith('local_alb_') ||
+              loc.id.startsWith('album_') ||
+              loc.id.startsWith('PL') ||
+              loc.id.startsWith('VL');
+          final isPlaylist = loc.genre.toLowerCase().contains('playlist');
+          final titleKey = loc.title.trim().toLowerCase();
+          if (isGhostOrSynthetic ||
+              isPlaylist ||
+              loc.coverUrl.isEmpty ||
+              seenIds.contains(loc.id) ||
+              (titleKey.isNotEmpty && seenTitles.contains(titleKey))) {
+            continue;
           }
+          seenIds.add(loc.id);
+          if (titleKey.isNotEmpty) seenTitles.add(titleKey);
+          releases.add(loc);
         }
       } catch (_) {}
 
@@ -436,7 +595,9 @@ class YtMusicInnertubeService {
 
       // 3. Fallback standard YouTube si YouTube Music n'a rien renvoyé
       if (releases.isEmpty && playlists.isEmpty) {
+        cancelToken?.throwIfCancelled();
         final ytSearch = await NetworkGuard.retryWithBackoff<List<SearchResult>>(
+          cancelToken: cancelToken,
           operation: () async {
             try {
               return await _client.search
@@ -474,43 +635,24 @@ class YtMusicInnertubeService {
 
             if (isRelease) {
               releases.add(alb);
-            } else {
+            } else if (includePlaylists) {
               playlists.add(alb);
             }
           }
         }
       }
 
-      // 4. Résolution en parallèle du vrai nombre de morceaux (tracksCount)
-      final allItems = [...releases, ...playlists];
-      if (allItems.isNotEmpty) {
-        final counts = await Future.wait(
-          allItems.map((alb) async {
-            if (alb.genre == 'Single') return 1;
-            final count = await _resolveExactTrackCount(alb.id);
-            return count > 0 ? count : alb.tracksCount;
-          }),
-        );
-
-        final updatedReleases = <Album>[];
-        for (int i = 0; i < releases.length; i++) {
-          final count = counts[i];
-          updatedReleases.add(releases[i].copyWith(tracksCount: count));
-        }
-
-        final updatedPlaylists = <Album>[];
-        for (int i = 0; i < playlists.length; i++) {
-          final count = counts[releases.length + i];
-          updatedPlaylists.add(playlists[i].copyWith(tracksCount: count));
-        }
-
-        releases
-          ..clear()
-          ..addAll(updatedReleases);
-        playlists
-          ..clear()
-          ..addAll(updatedPlaylists);
-      }
+      // 4. Conserve uniquement les versions Deluxe / Extended lorsqu'elles coexistent
+      // avec l'album standard, puis tri chronologique (plus récent -> plus ancien).
+      final dedupedReleases = preferDeluxeExtendedAlbums(releases);
+      releases
+        ..clear()
+        ..addAll(dedupedReleases);
+      releases.sort((a, b) {
+        final yearCmp = b.releaseYear.compareTo(a.releaseYear);
+        if (yearCmp != 0) return yearCmp;
+        return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+      });
 
       final result = (releases: releases, playlists: playlists);
       if (_artistDiscographyCache.length >= 40) {
@@ -518,59 +660,13 @@ class YtMusicInnertubeService {
       }
       _artistDiscographyCache[cacheKey] = result;
       return result;
+    } on RequestCancelledException {
+      return (releases: <Album>[], playlists: <Album>[]);
     } catch (e) {
       if (kDebugMode) debugPrint('[Innertube] Error fetching releases: $e');
       if (e is NetworkException) rethrow;
       return (releases: <Album>[], playlists: <Album>[]);
     }
-  }
-
-  /// Résout le nombre réel et exact de pistes d'un album ou d'une playlist
-  Future<int> _resolveExactTrackCount(String rawId) async {
-    try {
-      final cleanPlId = rawId.startsWith('VL') ? rawId.substring(2) : rawId;
-      if (cleanPlId.startsWith('PL') || cleanPlId.startsWith('OLAK5uy_')) {
-        final pl = await _client.playlists.get(cleanPlId).timeout(const Duration(seconds: 4));
-        if (pl.videoCount != null && pl.videoCount! > 0) {
-          return pl.videoCount!;
-        }
-      }
-
-      final browseId = rawId.startsWith('VL') || rawId.startsWith('MPREb_') ? rawId : 'VL$cleanPlId';
-      final albBody = jsonEncode({
-        'context': {
-          'client': {
-            'clientName': 'WEB_REMIX',
-            'clientVersion': '1.20240101.01.00',
-            'hl': 'en',
-            'gl': 'US',
-          }
-        },
-        'browseId': browseId,
-      });
-      final albRes = await _postYT('/youtubei/v1/browse', albBody, timeout: const Duration(seconds: 4));
-      if (albRes.statusCode == 200) {
-        final albJson = jsonDecode(albRes.body);
-        int count = 0;
-        void countTracks(dynamic obj) {
-          if (obj is Map) {
-            if (obj.containsKey('musicResponsiveListItemRenderer')) {
-              count++;
-            }
-            for (final v in obj.values) {
-              countTracks(v);
-            }
-          } else if (obj is List) {
-            for (final el in obj) {
-              countTracks(el);
-            }
-          }
-        }
-        countTracks(albJson);
-        return count;
-      }
-    } catch (_) {}
-    return 0;
   }
 
   /// Get HD Channel details (Avatar, Banner, Title)
@@ -593,39 +689,152 @@ class YtMusicInnertubeService {
     }
   }
 
+  /// Extrait uniquement le header HD (logo + bannière) de l'artiste sur YouTube Music
+  /// en maximum 1 ou 2 requêtes légères, sans aspirer toute la discographie ni les grilles.
+  Future<({String title, String logoUrl, String bannerUrl})?> _fetchArtistHeaderOnly(
+    String cleanName, {
+    String artistId = '',
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      String? artistBrowseId =
+          (artistId.startsWith('UC') || artistId.startsWith('MP')) ? artistId : null;
+
+      if (artistBrowseId == null) {
+        final searchBody = jsonEncode({
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240101.01.00',
+              'hl': 'en',
+              'gl': 'US',
+            }
+          },
+          'query': cleanName,
+        });
+        final searchRes = await _postYT(
+          '/youtubei/v1/search',
+          searchBody,
+          timeout: const Duration(seconds: 5),
+          cancelToken: cancelToken,
+        );
+        final searchJson = await NetworkGuard.decodeJsonMapBytes(searchRes.bodyBytes);
+        final contents = searchJson['contents']?['tabbedSearchResultsRenderer']?['tabs']?[0]?['tabRenderer']?['content']?['sectionListRenderer']?['contents'] as List? ?? [];
+        for (final s in contents) {
+          if (s is! Map<String, dynamic>) continue;
+          final card = s['musicCardShelfRenderer'];
+          if (card != null) {
+            final nav = card['title']?['runs']?[0]?['navigationEndpoint'] ?? card['navigationEndpoint'];
+            final bId = nav?['browseEndpoint']?['browseId'] as String?;
+            if (bId != null && bId.isNotEmpty) {
+              artistBrowseId = bId;
+              break;
+            }
+          }
+          final items = s['musicShelfRenderer']?['contents'] as List? ?? [];
+          for (final it in items) {
+            final navEndpoint = it['musicResponsiveListItemRenderer']?['navigationEndpoint'];
+            final bId = navEndpoint?['browseEndpoint']?['browseId'] as String?;
+            final pageType = navEndpoint?['browseEndpoint']?['browseEndpointContextSupportedConfigs']?['browseEndpointContextMusicConfig']?['pageType'] as String?;
+            if (bId != null && pageType == 'MUSIC_PAGE_TYPE_ARTIST') {
+              artistBrowseId = bId;
+              break;
+            }
+          }
+          if (artistBrowseId != null) break;
+        }
+      }
+
+      if (artistBrowseId == null || cancelToken?.isCancelled == true) return null;
+
+      final browseRes = await _postYT(
+        '/youtubei/v1/browse',
+        jsonEncode({
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240101.01.00',
+              'hl': 'en',
+              'gl': 'US',
+            }
+          },
+          'browseId': artistBrowseId,
+        }),
+        cancelToken: cancelToken,
+      );
+      final browseJson = await NetworkGuard.decodeJsonMapBytes(browseRes.bodyBytes);
+      final header = browseJson['header'];
+      final visualHeader = header?['musicVisualHeaderRenderer'] ??
+          header?['musicImmersiveHeaderRenderer'] ??
+          header?['musicHeaderRenderer'];
+      if (visualHeader == null) return null;
+
+      final bannerThumbs = visualHeader['thumbnail']?['musicThumbnailRenderer']?['thumbnail']?['thumbnails'] as List? ?? [];
+      var avatarThumbs = visualHeader['foregroundThumbnail']?['musicThumbnailRenderer']?['thumbnail']?['thumbnails'] as List? ?? [];
+      if (avatarThumbs.isEmpty) {
+        avatarThumbs = visualHeader['avatar']?['musicThumbnailRenderer']?['thumbnail']?['thumbnails'] as List? ?? [];
+      }
+      if (avatarThumbs.isEmpty) {
+        avatarThumbs = bannerThumbs;
+      }
+      var banner = bannerThumbs.isNotEmpty ? (bannerThumbs.last['url'] as String? ?? '') : '';
+      var avatar = avatarThumbs.isNotEmpty ? (avatarThumbs.last['url'] as String? ?? '') : '';
+      if (banner.contains('=')) banner = '${banner.split('=')[0]}=w2880-h1200-l90-rj';
+      if (avatar.contains('=')) avatar = '${avatar.split('=')[0]}=w600-h600-l90-rj';
+
+      if (avatar.isEmpty && banner.isEmpty) return null;
+      final entry = (title: cleanName, logoUrl: avatar, bannerUrl: banner);
+      if (_channelCache.length >= 60) _channelCache.remove(_channelCache.keys.first);
+      _channelCache[cleanName.toLowerCase()] = entry;
+      _channelCache[artistBrowseId] = entry;
+      if (artistId.isNotEmpty) _channelCache[artistId.toLowerCase()] = entry;
+      return entry;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Get HD artist channel details by artist name or ID
   Future<({String title, String logoUrl, String bannerUrl})?> getArtistChannelDetails(
     String artistName, {
     String artistId = '',
+    CancelToken? cancelToken,
   }) async {
     final cleanName = artistName.trim();
     final cacheKey = artistId.isNotEmpty ? artistId : cleanName.toLowerCase();
     if (_channelCache.containsKey(cacheKey) && _channelCache[cacheKey]!.logoUrl.isNotEmpty) {
       return _channelCache[cacheKey];
     }
+    if (_channelCache.containsKey(cleanName.toLowerCase()) &&
+        _channelCache[cleanName.toLowerCase()]!.logoUrl.isNotEmpty) {
+      return _channelCache[cleanName.toLowerCase()];
+    }
 
-    if (cleanName.isEmpty) return null;
+    if (cleanName.isEmpty || cancelToken?.isCancelled == true) return null;
 
-    // 1. Charger la discographie YouTube Music qui extrait automatiquement la bannière HD et le logo
-    try {
-      await getArtistReleasesAndPlaylists(cleanName, artistId: artistId);
-      if (_channelCache.containsKey(cacheKey) && _channelCache[cacheKey]!.logoUrl.isNotEmpty) {
-        return _channelCache[cacheKey];
-      }
-      if (_channelCache.containsKey(cleanName.toLowerCase()) && _channelCache[cleanName.toLowerCase()]!.logoUrl.isNotEmpty) {
-        return _channelCache[cleanName.toLowerCase()];
-      }
-    } catch (_) {}
+    // 1. Extraction légère uniquement du header YouTube Music (sans aspirer la discographie)
+    final headerDetails = await _fetchArtistHeaderOnly(
+      cleanName,
+      artistId: artistId,
+      cancelToken: cancelToken,
+    );
+    if (cancelToken?.isCancelled == true) return null;
+    if (headerDetails != null && headerDetails.logoUrl.isNotEmpty) {
+      return headerDetails;
+    }
 
+    if (cancelToken?.isCancelled == true) return null;
     // 2. Si artistId (ex: UC...) est présent, charger les détails de la chaîne YouTube
     if (artistId.isNotEmpty && artistId.startsWith('UC')) {
       final details = await getChannelDetails(artistId);
+      if (cancelToken?.isCancelled == true) return null;
       if (details != null && details.logoUrl.isNotEmpty) {
         _channelCache[cacheKey] = details;
         return details;
       }
     }
 
+    if (cancelToken?.isCancelled == true) return null;
     // 3. Fallback: recherche de la chaîne YouTube officielle de l'artiste pour extraire son avatar HD
     try {
       final channels = await _client.search.search(cleanName, filter: TypeFilters.channel).timeout(const Duration(seconds: 3));

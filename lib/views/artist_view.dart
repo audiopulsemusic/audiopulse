@@ -9,6 +9,7 @@ import '../models/album.dart';
 import '../models/track.dart';
 import '../services/audio_fetch_service.dart';
 import '../services/database_service.dart';
+import '../services/network/cancel_token.dart';
 import '../theme/app_theme.dart';
 import '../widgets/album_horizontal_carousel.dart';
 import '../widgets/album_playlist_stage.dart';
@@ -26,8 +27,16 @@ class _ArtistViewState extends State<ArtistView> {
   Future<({String title, String logoUrl, String bannerUrl})?>? _detailsFuture;
   Future<({List<Album> releases, List<Album> playlists})>? _discographyFuture;
   Future<List<Track>>? _onlineTracksFuture;
+  CancelToken? _requestToken;
   String? _loadedArtistKey;
   bool _showAllPopular = false;
+
+  @override
+  void dispose() {
+    _requestToken?.cancel();
+    _requestToken = null;
+    super.dispose();
+  }
 
   @override
   void didChangeDependencies() {
@@ -47,6 +56,10 @@ class _ArtistViewState extends State<ArtistView> {
   }
 
   void _loadArtistData(Artist artist, {required bool isLibraryOnly}) {
+    _requestToken?.cancel();
+    final token = CancelToken();
+    _requestToken = token;
+
     if (isLibraryOnly) {
       _discographyFuture = null;
       _onlineTracksFuture = null;
@@ -54,29 +67,42 @@ class _ArtistViewState extends State<ArtistView> {
       return;
     }
 
-    _detailsFuture = AudioFetchService.instance
-        .getArtistChannelDetails(artist.name, artistId: artist.id)
-        .catchError((_) => null);
-
     _discographyFuture = AudioFetchService.instance
-        .getArtistReleasesAndPlaylists(artist.name, artistId: artist.id)
+        .getArtistReleasesAndPlaylists(
+          artist.name,
+          artistId: artist.id,
+          includePlaylists: false,
+          cancelToken: token,
+        )
         .catchError((_) => (releases: <Album>[], playlists: <Album>[]));
+
+    // Réutilise en 0 requête supplémentaire l'avatar/bannière déjà extraits par
+    // le /browse de la discographie (au lieu de lancer un second pipeline parallèle).
+    _detailsFuture = _discographyFuture!
+        .then((_) => token.isCancelled
+            ? null
+            : AudioFetchService.instance.getArtistChannelDetails(
+                artist.name,
+                artistId: artist.id,
+                cancelToken: token,
+              ))
+        .catchError((_) => null);
 
     _onlineTracksFuture = artist.tracks.isEmpty
         ? AudioFetchService.instance
-            .searchInnerTubeMusicTracks(artist.name, limit: 5)
+            .searchInnerTubeMusicTracks(artist.name, limit: 5, cancelToken: token)
             .catchError((_) => <Track>[])
         : null;
 
-    // Indexer immédiatement l'artiste et sa discographie complète en base SQLite
+    // Indexer immédiatement l'artiste et ses sorties en base SQLite
+    // uniquement si l'utilisateur est toujours sur la page artiste.
     _discographyFuture!.then((data) {
+      if (token.isCancelled || !mounted) return;
       if (data.releases.isNotEmpty) {
         unawaited(DatabaseService.instance.saveAlbumsIndex(data.releases));
       }
-      if (data.playlists.isNotEmpty) {
-        unawaited(DatabaseService.instance.saveAlbumsIndex(data.playlists));
-      }
       _detailsFuture?.then((details) {
+        if (token.isCancelled || !mounted) return;
         unawaited(DatabaseService.instance.saveArtistIndex(
           artist.name,
           artistId: artist.id,
@@ -216,17 +242,16 @@ class _ArtistViewState extends State<ArtistView> {
         ? 'Retour à la bibliothèque'
         : 'Retour à la recherche';
 
-    return SingleChildScrollView(
+    return CustomScrollView(
       physics: const BouncingScrollPhysics(),
-      padding: EdgeInsets.only(
-        top: 14,
-        bottom: AppTheme.bottomDockClearance(context, hasTrack: hasTrack),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Bouton Retour
-          InkWell(
+      slivers: [
+        const SliverToBoxAdapter(child: SizedBox(height: 14)),
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Bouton Retour
+              InkWell(
             onTap: () => context.read<AudioProvider>().setActiveView(returnView),
             borderRadius: BorderRadius.circular(10),
             child: Padding(
@@ -271,11 +296,12 @@ class _ArtistViewState extends State<ArtistView> {
                 width: double.infinity,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(24),
-                  boxShadow: [
+                  border: Border.all(color: AppTheme.borderLight, width: 0.9),
+                  boxShadow: const [
                     BoxShadow(
-                      color: AppTheme.primaryPink.withValues(alpha: 0.15),
-                      blurRadius: 20,
-                      offset: const Offset(0, 6),
+                      color: Color(0x99000000),
+                      blurRadius: 24,
+                      offset: Offset(0, 8),
                     ),
                   ],
                 ),
@@ -294,7 +320,7 @@ class _ArtistViewState extends State<ArtistView> {
                             : Container(
                                 decoration: const BoxDecoration(
                                   gradient: LinearGradient(
-                                    colors: [Color(0xFF1E1B4B), Color(0xFF0F172A)],
+                                    colors: [Color(0xFF1A1A1E), Color(0xFF060607)],
                                     begin: Alignment.topLeft,
                                     end: Alignment.bottomRight,
                                   ),
@@ -302,19 +328,19 @@ class _ArtistViewState extends State<ArtistView> {
                               ),
                       ),
 
-                      // Overlay sombre avec dégradé
+                      // Overlay sombre avec dégradé noir pur
                       Positioned.fill(
                         child: Container(
                           decoration: const BoxDecoration(
                             gradient: LinearGradient(
                               colors: [
-                                Color(0xFA05070B),
-                                Color(0x9905070B),
-                                Color(0x33000000),
+                                Color(0xF5000000),
+                                Color(0x8C000000),
+                                Color(0x26000000),
                               ],
                               begin: Alignment.bottomCenter,
                               end: Alignment.topCenter,
-                              stops: [0.0, 0.6, 1.0],
+                              stops: [0.0, 0.58, 1.0],
                             ),
                           ),
                         ),
@@ -334,7 +360,7 @@ class _ArtistViewState extends State<ArtistView> {
                                     height: 56,
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      border: Border.all(color: Colors.white24, width: 2),
+                                      border: Border.all(color: AppTheme.borderMedium, width: 1.5),
                                     ),
                                     child: ClipRRect(
                                       borderRadius: BorderRadius.circular(28),
@@ -350,10 +376,11 @@ class _ArtistViewState extends State<ArtistView> {
                                     width: 56,
                                     height: 56,
                                     decoration: BoxDecoration(
-                                      color: AppTheme.primaryPink.withValues(alpha: 0.2),
+                                      color: const Color(0x1CFFFFFF),
                                       shape: BoxShape.circle,
+                                      border: Border.all(color: AppTheme.borderMedium, width: 1.0),
                                     ),
-                                    child: const Icon(LucideIcons.user, size: 28, color: AppTheme.primaryPink),
+                                    child: const Icon(LucideIcons.user, size: 28, color: AppTheme.textSilver),
                                   ),
 
                             const SizedBox(width: 14),
@@ -376,14 +403,14 @@ class _ArtistViewState extends State<ArtistView> {
                                     ),
                                   ),
                                   const SizedBox(width: 6),
-                                  const Icon(LucideIcons.badge_check, size: 18, color: AppTheme.primaryPink),
+                                  const Icon(LucideIcons.badge_check, size: 18, color: AppTheme.textPrimary),
                                 ],
                               ),
                             ),
 
                             const SizedBox(width: 10),
 
-                            // Bouton Play / Lecture Aléatoire
+                            // Bouton Play / Lecture Aléatoire (Blanc pur / Encre noire)
                             FutureBuilder<({List<Album> releases, List<Album> playlists})>(
                               future: _discographyFuture,
                               builder: (context, discSnap) {
@@ -401,24 +428,20 @@ class _ArtistViewState extends State<ArtistView> {
                                   child: Container(
                                     width: 46,
                                     height: 46,
-                                    decoration: BoxDecoration(
-                                      gradient: const LinearGradient(
-                                        colors: [AppTheme.primaryPink, AppTheme.accentPurple],
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                      ),
+                                    decoration: const BoxDecoration(
+                                      color: AppTheme.accentPure,
                                       shape: BoxShape.circle,
                                       boxShadow: [
                                         BoxShadow(
-                                          color: AppTheme.primaryPink.withValues(alpha: 0.5),
-                                          blurRadius: 12,
-                                          offset: const Offset(0, 4),
+                                          color: Color(0x40FFFFFF),
+                                          blurRadius: 14,
+                                          offset: Offset(0, 3),
                                         ),
                                       ],
                                     ),
                                     child: const Icon(
                                       LucideIcons.play,
-                                      color: Colors.white,
+                                      color: AppTheme.inkInverse,
                                       size: 20,
                                     ),
                                   ),
@@ -435,25 +458,29 @@ class _ArtistViewState extends State<ArtistView> {
             },
           ),
 
-          const SizedBox(height: 22),
+              const SizedBox(height: 22),
+            ],
+          ),
+        ),
 
-          // 1. Liste des Morceaux (Toujours en première position)
-          if (isLibraryOnly) ...[
-            _buildTracksSection(
-              title: 'MORCEAUX (${libraryTracks.length})',
-              tracks: libraryTracks,
-              showAll: true,
-            ),
-          ] else ...[
-            if (artist.tracks.isNotEmpty)
-              _buildTracksSection(
-                title: 'MORCEAUX POPULAIRES (${artist.tracks.length})',
-                tracks: artist.tracks,
-                showAll: _showAllPopular,
-                showToggle: artist.tracks.length > 3,
-              )
-            else if (_onlineTracksFuture != null)
-              FutureBuilder<List<Track>>(
+        // 1. Liste des Morceaux (Lazy Slivers — zéro shrinkWrap)
+        if (isLibraryOnly)
+          ..._buildTracksSlivers(
+            title: 'MORCEAUX (${libraryTracks.length})',
+            tracks: libraryTracks,
+            showAll: true,
+          )
+        else ...[
+          if (artist.tracks.isNotEmpty)
+            ..._buildTracksSlivers(
+              title: 'MORCEAUX POPULAIRES (${artist.tracks.length})',
+              tracks: artist.tracks,
+              showAll: _showAllPopular,
+              showToggle: artist.tracks.length > 3,
+            )
+          else if (_onlineTracksFuture != null)
+            SliverToBoxAdapter(
+              child: FutureBuilder<List<Track>>(
                 future: _onlineTracksFuture,
                 builder: (context, tracksSnap) {
                   final fetched = tracksSnap.data ?? const <Track>[];
@@ -466,22 +493,29 @@ class _ArtistViewState extends State<ArtistView> {
                   );
                 },
               ),
+            ),
 
-            // 2. Discographie Complète (Albums, Singles et Playlists) — Recherche uniquement
-            FutureBuilder<({List<Album> releases, List<Album> playlists})>(
+          // 2. Discographie Complète (Albums, Singles et Playlists) — Recherche uniquement
+          SliverToBoxAdapter(
+            child: FutureBuilder<({List<Album> releases, List<Album> playlists})>(
               future: _discographyFuture,
               builder: (context, discSnapshot) {
                 if (discSnapshot.connectionState == ConnectionState.waiting) {
                   return const Center(
                     child: Padding(
                       padding: EdgeInsets.symmetric(vertical: 40),
-                      child: CircularProgressIndicator(color: AppTheme.primaryPink),
+                      child: CircularProgressIndicator(
+                        color: AppTheme.accentPure,
+                        strokeWidth: 2,
+                      ),
                     ),
                   );
                 }
 
-                final allReleases = discSnapshot.data?.releases ?? [];
-                final playlists = discSnapshot.data?.playlists ?? [];
+                final allReleases =
+                    YtMusicInnertubeService.preferDeluxeExtendedAlbums(
+                  discSnapshot.data?.releases ?? [],
+                );
 
                 final albums = allReleases.where((a) => a.tracksCount > 1 && a.genre != 'Single').toList();
                 final singles = allReleases.where((a) => a.tracksCount <= 1 || a.genre == 'Single').toList();
@@ -493,7 +527,7 @@ class _ArtistViewState extends State<ArtistView> {
                     if (albums.isNotEmpty) ...[
                       _buildSectionHeader(
                         icon: LucideIcons.disc,
-                        iconColor: AppTheme.accentPurple,
+                        iconColor: AppTheme.textSilver,
                         title: 'SORTIES & ALBUMS OFFICIELS (${albums.length})',
                       ),
                       const SizedBox(height: 8),
@@ -505,33 +539,92 @@ class _ArtistViewState extends State<ArtistView> {
                     if (singles.isNotEmpty) ...[
                       _buildSectionHeader(
                         icon: LucideIcons.disc_3,
-                        iconColor: const Color(0xFF06B6D4),
+                        iconColor: AppTheme.textSilver,
                         title: 'SINGLES (${singles.length})',
                       ),
                       const SizedBox(height: 8),
                       _buildHorizontalCarousel(singles),
                       const SizedBox(height: 20),
                     ],
-
-                    // 2c. Playlists Officielles
-                    if (playlists.isNotEmpty) ...[
-                      _buildSectionHeader(
-                        icon: LucideIcons.list_music,
-                        iconColor: AppTheme.primaryPink,
-                        title: 'PLAYLISTS OFFICIELLES (${playlists.length})',
-                      ),
-                      const SizedBox(height: 8),
-                      _buildHorizontalCarousel(playlists),
-                      const SizedBox(height: 20),
-                    ],
                   ],
                 );
               },
             ),
-          ],
+          ),
         ],
-      ),
+
+        SliverToBoxAdapter(
+          child: SizedBox(
+            height: AppTheme.bottomDockClearance(context, hasTrack: hasTrack),
+          ),
+        ),
+      ],
     );
+  }
+
+  List<Widget> _buildTracksSlivers({
+    required String title,
+    required List<Track> tracks,
+    required bool showAll,
+    bool showToggle = false,
+  }) {
+    final visibleCount =
+        showAll ? tracks.length : (tracks.length > 3 ? 3 : tracks.length);
+    return [
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _buildSectionHeader(
+              icon: LucideIcons.eighth_notes,
+              iconColor: AppTheme.textSilver,
+              title: title,
+              trailing: showToggle
+                  ? GestureDetector(
+                      onTap: () =>
+                          setState(() => _showAllPopular = !_showAllPopular),
+                      child: Text(
+                        _showAllPopular ? 'Réduire' : 'Voir tout',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(height: 10),
+          ],
+        ),
+      ),
+      if (tracks.isEmpty)
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              'Aucun morceau sauvegardé pour cet artiste.',
+              style: TextStyle(fontSize: 13, color: AppTheme.textMuted),
+            ),
+          ),
+        )
+      else
+        SliverList(
+          delegate: SliverChildBuilderDelegate(
+            (context, idx) {
+              if (idx.isOdd) return const SizedBox(height: 8);
+              final track = tracks[idx ~/ 2];
+              return TrackTile(
+                track: track,
+                playlistContext: tracks,
+                showDownloadButton: true,
+              );
+            },
+            childCount: visibleCount > 0 ? visibleCount * 2 - 1 : 0,
+          ),
+        ),
+      const SliverToBoxAdapter(child: SizedBox(height: 22)),
+    ];
   }
 
   Widget _buildTracksSection({
@@ -547,7 +640,7 @@ class _ArtistViewState extends State<ArtistView> {
       children: [
         _buildSectionHeader(
           icon: LucideIcons.eighth_notes,
-          iconColor: AppTheme.primaryPink,
+          iconColor: AppTheme.textSilver,
           title: title,
           trailing: showToggle
               ? GestureDetector(
@@ -556,8 +649,8 @@ class _ArtistViewState extends State<ArtistView> {
                     _showAllPopular ? 'Réduire' : 'Voir tout',
                     style: const TextStyle(
                       fontSize: 11,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.primaryPink,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.textPrimary,
                     ),
                   ),
                 )

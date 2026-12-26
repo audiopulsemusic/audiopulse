@@ -530,6 +530,7 @@ class DatabaseService {
       await db.execute('CREATE INDEX IF NOT EXISTS idx_tracks_artist_id ON tracks(artistId)');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_tracks_album_id ON tracks(albumId)');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_albums_artist_id ON albums(artistId)');
+      await db.execute('CREATE INDEX IF NOT EXISTS idx_artists_name_lower ON artists(LOWER(name))');
       await db.execute('CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pid ON playlist_tracks(playlist_id, position)');
     } catch (_) {}
   }
@@ -706,6 +707,33 @@ class DatabaseService {
     }
 
     return null;
+  }
+
+  /// Charge en une seule requête SQLite la table légère `nom normalisé -> avatarUrl`
+  /// pour éviter un scan SQLite par cellule lors du défilement de la liste d'artistes.
+  Future<Map<String, String>> getAllArtistAvatars() async {
+    final result = <String, String>{};
+    try {
+      final db = await database;
+      final maps = await db.query(
+        'artists',
+        columns: ['name', 'avatarUrl'],
+        where: "avatarUrl IS NOT NULL AND avatarUrl != ''",
+      );
+      for (final map in maps) {
+        final name = (map['name'] as String?)?.trim() ?? '';
+        final avatarUrl = (map['avatarUrl'] as String?)?.trim() ?? '';
+        if (name.isEmpty || avatarUrl.isEmpty) continue;
+        result[name.toLowerCase()] = avatarUrl;
+        final normalized = FuzzyMatcher.normalize(name);
+        if (normalized.isNotEmpty) {
+          result.putIfAbsent(normalized, () => avatarUrl);
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) debugPrint('[Database] getAllArtistAvatars error: $e');
+    }
+    return result;
   }
 
   Future<List<Artist>> getAllArtists() async {

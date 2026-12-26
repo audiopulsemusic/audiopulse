@@ -9,6 +9,7 @@ import '../models/album.dart';
 import '../models/search_engine_response.dart';
 import '../services/audio_fetch_service.dart';
 import '../services/database_service.dart';
+import '../services/network/cancel_token.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_network_image.dart';
 import '../widgets/album_playlist_stage.dart';
@@ -30,6 +31,8 @@ class _SearchViewState extends State<SearchView> {
   SearchEngineResponse? _searchResults;
   bool _isSearchingOnline = false;
   int _searchGeneration = 0; // MED-10: monotonic token to drop stale async responses
+  CancelToken? _targetArtistToken;
+  bool _wasSearchTabActive = true;
 
   List<String> _recentSearches = [];
   AudioProvider? _audioProvider;
@@ -40,8 +43,33 @@ class _SearchViewState extends State<SearchView> {
     final audio = context.read<AudioProvider>();
     if (_audioProvider != audio) {
       _audioProvider?.pendingSearchQuery.removeListener(_onPendingSearchQuery);
+      _audioProvider?.removeListener(_onAudioViewChanged);
       _audioProvider = audio;
       _audioProvider?.pendingSearchQuery.addListener(_onPendingSearchQuery);
+      _audioProvider?.addListener(_onAudioViewChanged);
+      _wasSearchTabActive = audio.activeView == 'search';
+    }
+  }
+
+  void _onAudioViewChanged() {
+    final audio = _audioProvider;
+    if (!mounted || audio == null) return;
+    final isActive = audio.activeView == 'search';
+    if (_wasSearchTabActive && !isActive) {
+      _cancelPendingTargetRequests();
+    }
+    _wasSearchTabActive = isActive;
+  }
+
+  void _cancelPendingTargetRequests() {
+    _searchGeneration++;
+    _targetArtistToken?.cancel();
+    _targetArtistToken = null;
+    if (_isSearchingOnline || _isResolvingTarget) {
+      setState(() {
+        _isSearchingOnline = false;
+        _isResolvingTarget = false;
+      });
     }
   }
 
@@ -169,8 +197,11 @@ class _SearchViewState extends State<SearchView> {
 
   @override
   void dispose() {
+    _targetArtistToken?.cancel();
+    _targetArtistToken = null;
     DatabaseService.instance.searchHistoryGeneration.removeListener(_loadSearchHistory);
     _audioProvider?.pendingSearchQuery.removeListener(_onPendingSearchQuery);
+    _audioProvider?.removeListener(_onAudioViewChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -181,6 +212,10 @@ class _SearchViewState extends State<SearchView> {
     final rawQuery = query.trim();
 
     if (rawQuery.isEmpty) {
+      _targetArtistToken?.cancel();
+      _targetArtistToken = null;
+      _searchGeneration++;
+      _audioProvider?.searchController.cancelActiveSearch();
       setState(() {
         _onlineResults = [];
         _searchResults = null;
@@ -222,6 +257,9 @@ class _SearchViewState extends State<SearchView> {
 
   Future<void> _targetArtist(Track track, {SearchEngineResponse? allResults, List<Track>? localResults, int? generation}) async {
     if (generation != null && generation != _searchGeneration) return;
+    _targetArtistToken?.cancel();
+    final targetToken = CancelToken();
+    _targetArtistToken = targetToken;
 
     final searchRes = allResults ?? _searchResults;
     final allTracks = localResults ?? searchRes?.tracks ?? _onlineResults;
@@ -243,7 +281,9 @@ class _SearchViewState extends State<SearchView> {
         final fetchedTracks = await AudioFetchService.instance.searchInnerTubeMusicTracks(
           track.artist.trim(),
           limit: 3,
+          cancelToken: targetToken,
         );
+        if (targetToken.isCancelled || !mounted) return;
         if (fetchedTracks.isNotEmpty) {
           artistTracks = fetchedTracks.map((t) {
             return t.copyWith(
@@ -318,34 +358,13 @@ class _SearchViewState extends State<SearchView> {
       );
     }
 
-    // Résoudre en tâche de fond le débit réel du morceau ciblé s'il est inconnu
-    if (track.bitrate == 0) {
-      unawaited(() async {
-        try {
-          final videoId = await AudioFetchService.instance.streamResolver.resolveVideoId(track);
-          if (videoId != null && videoId.isNotEmpty) {
-            final info = await AudioFetchService.instance.streamResolver.getAudioStreamInfo(videoId);
-            if (info != null) {
-              final kbps = YtStreamResolver.extractTrueAudioBitrateKbps(info);
-              if (kbps > 0) {
-                await DatabaseService.instance.updateTrackBitrate(track.id, kbps);
-                if (mounted && (generation == null || generation == _searchGeneration)) {
-                  setState(() {
-                    _onlineResults = _onlineResults.map((t) => t.id == track.id ? t.copyWith(bitrate: kbps) : t).toList();
-                    if (_targetedTrack?.id == track.id) {
-                      _targetedTrack = _targetedTrack!.copyWith(bitrate: kbps);
-                    }
-                  });
-                }
-              }
-            }
-          }
-        } catch (_) {}
-      }());
-    }
+    // Note sobriété : on ne pré-résout plus le flux `/player` + sonde CDN ici
+    // juste pour afficher un badge kbps avant clic sur Play. Le débit réel est
+    // mesuré et sauvegardé automatiquement à la première écoute ou au téléchargement.
 
     // Resolve & persist artist avatar immediately in SQLite
     try {
+      if (targetToken.isCancelled) return;
       if (initialAvatar.isNotEmpty) {
         unawaited(DatabaseService.instance.saveArtistIndex(
           track.artist,
@@ -354,6 +373,7 @@ class _SearchViewState extends State<SearchView> {
         ));
       } else {
         final cached = await DatabaseService.instance.findArtistByName(track.artist);
+        if (targetToken.isCancelled) return;
         if (cached != null && cached.avatarUrl.isNotEmpty) {
           if (mounted && (generation == null || generation == _searchGeneration)) {
             setState(() {
@@ -374,7 +394,9 @@ class _SearchViewState extends State<SearchView> {
         final details = await AudioFetchService.instance.getArtistChannelDetails(
           track.artist,
           artistId: track.artistId,
+          cancelToken: targetToken,
         );
+        if (targetToken.isCancelled) return;
         if (details != null && details.logoUrl.isNotEmpty) {
           if (mounted && (generation == null || generation == _searchGeneration)) {
             setState(() {
@@ -414,6 +436,8 @@ class _SearchViewState extends State<SearchView> {
   Future<void> _performSearch(String query, {bool unfocus = false}) async {
     final rawQuery = query.trim();
     if (rawQuery.isEmpty) return;
+    _targetArtistToken?.cancel();
+    _targetArtistToken = null;
     final searchGen = ++_searchGeneration;
 
     if (unfocus) {
@@ -450,6 +474,14 @@ class _SearchViewState extends State<SearchView> {
       // ⚡ Étape 3 : Morceaux en ligne (1 InnerTube + 2 YouTube)
       final results = await context.read<AudioProvider>().searchCatalogOnline(rawQuery);
       if (!mounted || searchGen != _searchGeneration) return;
+      if (results.isEmpty &&
+          context.read<AudioProvider>().searchController.status == SearchStatus.idle) {
+        setState(() {
+          _isSearchingOnline = false;
+          _isResolvingTarget = false;
+        });
+        return;
+      }
 
       // Fusion intelligente sans doublons : en ligne en priorité, complété par local
       final List<Track> combinedTracks = List.from(results.tracks);
@@ -600,33 +632,28 @@ class _SearchViewState extends State<SearchView> {
             tagLabel: 'MOTEUR DE RECHERCHE UNIFIÉ',
             title: 'Recherche Musicale',
             subtitle: 'Explorez des millions de morceaux, discographies complètes et artistes.',
-            accentColor: AppTheme.accentCyan,
-            secondaryColor: AppTheme.accentBlue,
-            tagTextColor: Color(0xFF22D3EE),
             trailing: Text(
               'En ligne & Stream',
               style: TextStyle(
                 fontSize: 10,
-                color: AppTheme.textSecondary,
-                fontWeight: FontWeight.bold,
+                color: AppTheme.textSilver,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
 
           const SizedBox(height: 16),
 
-          // Search Input Bar (Validation via Clavier)
+          // Search Input Bar (Pilule verre poli)
           Container(
-            decoration: BoxDecoration(
-              color: AppTheme.surfaceInput,
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: AppTheme.borderMedium),
+            decoration: AppTheme.polishedGlassPill(
+              borderColor: const Color(0x30FFFFFF),
             ),
             child: Row(
               children: [
                 const Padding(
                   padding: EdgeInsets.only(left: 14),
-                  child: Icon(LucideIcons.search, color: AppTheme.primaryPink, size: 20),
+                  child: Icon(LucideIcons.search, color: AppTheme.textPrimary, size: 19),
                 ),
                 Expanded(
                   child: TextField(
@@ -646,7 +673,7 @@ class _SearchViewState extends State<SearchView> {
                                 height: 16,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: AppTheme.primaryPink,
+                                  color: AppTheme.accentPure,
                                 ),
                               ),
                             )
@@ -708,7 +735,7 @@ class _SearchViewState extends State<SearchView> {
                         'Tout effacer',
                         style: TextStyle(
                           fontSize: 11,
-                          color: AppTheme.primaryPink,
+                          color: AppTheme.textSilver,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -722,23 +749,19 @@ class _SearchViewState extends State<SearchView> {
                 runSpacing: 8,
                 children: _recentSearches.map((query) {
                   return Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0x14FFFFFF),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0x1FFFFFFF)),
-                    ),
+                    decoration: AppTheme.polishedGlassPill(),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         InkWell(
                           onTap: () => _submitSearch(query),
-                          borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
+                          borderRadius: const BorderRadius.horizontal(left: Radius.circular(999)),
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 7, 4, 7),
+                            padding: const EdgeInsets.fromLTRB(12, 7.5, 5, 7.5),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(LucideIcons.clock, size: 12, color: AppTheme.primaryPink),
+                                const Icon(LucideIcons.clock, size: 12, color: AppTheme.textSilver),
                                 const SizedBox(width: 6),
                                 Text(
                                   query,
@@ -750,9 +773,9 @@ class _SearchViewState extends State<SearchView> {
                         ),
                         InkWell(
                           onTap: () => _removeSearchHistory(query),
-                          borderRadius: const BorderRadius.horizontal(right: Radius.circular(12)),
+                          borderRadius: const BorderRadius.horizontal(right: Radius.circular(999)),
                           child: const Padding(
-                            padding: EdgeInsets.fromLTRB(4, 7, 8, 7),
+                            padding: EdgeInsets.fromLTRB(4, 7.5, 10, 7.5),
                             child: Icon(LucideIcons.x, size: 12, color: AppTheme.textMuted),
                           ),
                         ),
@@ -848,8 +871,8 @@ class _SearchViewState extends State<SearchView> {
           style: TextStyle(
             fontSize: 10,
             fontWeight: FontWeight.w800,
-            color: AppTheme.primaryPink,
-            letterSpacing: 1.1,
+            color: AppTheme.textSilver,
+            letterSpacing: 1.3,
           ),
         ),
         const SizedBox(height: 10),
@@ -870,11 +893,11 @@ class _SearchViewState extends State<SearchView> {
                   width: 220,
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: isSelected ? const Color(0x28EC4899) : AppTheme.surfaceElevated,
+                    color: isSelected ? AppTheme.surfaceActive : AppTheme.surfaceElevated,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: isSelected ? AppTheme.primaryPink : Colors.white.withValues(alpha: 0.08),
-                      width: isSelected ? 1.5 : 1.0,
+                      color: isSelected ? AppTheme.borderSpecular : AppTheme.borderSubtle,
+                      width: isSelected ? 1.2 : 0.8,
                     ),
                   ),
                   child: Row(
@@ -898,7 +921,7 @@ class _SearchViewState extends State<SearchView> {
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.bold,
-                                color: isSelected ? Colors.white : AppTheme.textMuted,
+                                color: isSelected ? Colors.white : AppTheme.textSecondary,
                               ),
                             ),
                             const SizedBox(height: 2),
@@ -908,7 +931,7 @@ class _SearchViewState extends State<SearchView> {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 10,
-                                color: isSelected ? AppTheme.primaryPink : Colors.white70,
+                                color: isSelected ? AppTheme.textSilver : AppTheme.textMuted,
                               ),
                             ),
                           ],
@@ -917,7 +940,7 @@ class _SearchViewState extends State<SearchView> {
                       if (isSelected)
                         const Padding(
                           padding: EdgeInsets.only(left: 4),
-                          child: Icon(LucideIcons.badge_check, size: 16, color: AppTheme.primaryPink),
+                          child: Icon(LucideIcons.badge_check, size: 16, color: AppTheme.textPrimary),
                         ),
                     ],
                   ),
@@ -995,10 +1018,9 @@ class _SearchViewState extends State<SearchView> {
     return Container(
       margin: const EdgeInsets.only(top: 24),
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceElevated,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+      decoration: AppTheme.blackCardDecoration(
+        borderRadius: 20,
+        elevated: true,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1008,10 +1030,11 @@ class _SearchViewState extends State<SearchView> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFFF0000),
+                  color: const Color(0x1CFFFFFF),
                   borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppTheme.borderMedium, width: 0.7),
                 ),
-                child: const Icon(LucideIcons.play, size: 10, color: Colors.white),
+                child: const Icon(LucideIcons.play, size: 10, color: AppTheme.textPrimary),
               ),
               const SizedBox(width: 8),
               const Text(
@@ -1019,8 +1042,8 @@ class _SearchViewState extends State<SearchView> {
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w800,
-                  color: Colors.white,
-                  letterSpacing: 1.1,
+                  color: AppTheme.textSilver,
+                  letterSpacing: 1.25,
                 ),
               ),
             ],

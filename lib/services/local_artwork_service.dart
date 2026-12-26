@@ -215,6 +215,12 @@ class LocalArtworkService {
     final hash = hashArtworkKey(normalized);
     final cachedPath = _hashToLocalPath[hash];
     if (cachedPath != null) {
+      // Une fois l'index mémoire chargé (hors dossier explicite de test), on évite
+      // tout syscall statSync() bloquant sur le thread UI pendant le scroll.
+      // Si un fichier a été supprimé extérieurement, AppNetworkImage appelle evictLocalPath().
+      if (_isIndexLoaded && _explicitCoversDir == null) {
+        return File(cachedPath);
+      }
       final file = _existingLocalFileSync(cachedPath);
       if (file != null) return file;
       _hashToLocalPath.remove(hash);
@@ -426,6 +432,20 @@ class LocalArtworkService {
     if (targetHash != null) {
       _hashToLocalPath.remove(targetHash);
     }
+  }
+
+  /// Invalide une entrée du cache mémoire si le fichier local a disparu du disque.
+  void evictLocalPath(String urlOrPath) {
+    final clean = urlOrPath.trim();
+    if (clean.isEmpty) return;
+    if (clean.startsWith('/') || clean.startsWith('file://')) {
+      final normalizedPath =
+          clean.startsWith('file://') ? clean.replaceFirst('file://', '') : clean;
+      _hashToLocalPath.removeWhere((_, path) => path == normalizedPath);
+      return;
+    }
+    final hash = hashArtworkKey(normalizeArtworkUrl(clean));
+    _hashToLocalPath.remove(hash);
   }
 
   /// Exposed for unit tests to confirm in-memory index readiness.

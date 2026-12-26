@@ -57,7 +57,7 @@ class AppUpdateService {
   static final AppUpdateService instance = AppUpdateService();
 
   /// Version de repli si [init] n'a pas encore été appelé ou échoue (ex. tests).
-  static const String fallbackVersion = '1.0.6';
+  static const String fallbackVersion = '2.0.0';
 
   static String _currentVersion = fallbackVersion;
 

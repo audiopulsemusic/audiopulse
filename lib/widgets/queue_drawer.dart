@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
@@ -8,12 +9,56 @@ import '../theme/app_theme.dart';
 import '../models/track.dart';
 import 'track_tile.dart';
 
-class QueueDrawer extends StatelessWidget {
+/// Tiroir de file d'attente démonté lorsqu'il est fermé afin de ne pas
+/// maintenir de `BackdropFilter` GPU plein écran ni la liste en mémoire au repos.
+class QueueDrawer extends StatefulWidget {
   const QueueDrawer({super.key});
+
+  @override
+  State<QueueDrawer> createState() => _QueueDrawerState();
+}
+
+class _QueueDrawerState extends State<QueueDrawer> {
+  static const Duration _animDuration = Duration(milliseconds: 340);
+  bool _keepMounted = false;
+  bool _visualOpen = false;
+  bool _lastIsOpen = false;
+  Timer? _unmountTimer;
+
+  @override
+  void dispose() {
+    _unmountTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncVisibility(bool isOpen) {
+    if (isOpen == _lastIsOpen) return;
+    _lastIsOpen = isOpen;
+    _unmountTimer?.cancel();
+
+    if (isOpen) {
+      _keepMounted = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _lastIsOpen && !_visualOpen) {
+          setState(() => _visualOpen = true);
+        }
+      });
+    } else {
+      _visualOpen = false;
+      _unmountTimer = Timer(_animDuration + const Duration(milliseconds: 40), () {
+        if (mounted && !_lastIsOpen) {
+          setState(() => _keepMounted = false);
+        }
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final isOpen = context.select<AudioProvider, bool>((a) => a.isQueueOpen);
+    _syncVisibility(isOpen);
+
+    if (!_keepMounted) return const SizedBox.shrink();
 
     final screenWidth = MediaQuery.of(context).size.width;
     final isMobile = screenWidth < 600;
@@ -28,7 +73,7 @@ class QueueDrawer extends StatelessWidget {
             child: AnimatedOpacity(
               duration: const Duration(milliseconds: 280),
               curve: Curves.easeInOut,
-              opacity: isOpen ? 1.0 : 0.0,
+              opacity: _visualOpen ? 1.0 : 0.0,
               child: GestureDetector(
                 onTap: () => context.read<AudioProvider>().setIsQueueOpen(false),
                 child: BackdropFilter(
@@ -45,24 +90,24 @@ class QueueDrawer extends StatelessWidget {
           Align(
             alignment: Alignment.centerRight,
             child: AnimatedSlide(
-              duration: const Duration(milliseconds: 340),
+              duration: _animDuration,
               curve: Curves.easeOutCubic,
-              offset: isOpen ? Offset.zero : (isMobile ? const Offset(0, 1.0) : const Offset(1.0, 0)),
+              offset: _visualOpen ? Offset.zero : (isMobile ? const Offset(0, 1.0) : const Offset(1.0, 0)),
               child: AnimatedOpacity(
                 duration: const Duration(milliseconds: 260),
                 curve: Curves.easeInOut,
-                opacity: isOpen ? 1.0 : 0.0,
+                opacity: _visualOpen ? 1.0 : 0.0,
                 child: Container(
                   width: drawerWidth,
                   height: double.infinity,
                   decoration: BoxDecoration(
-                    color: const Color(0xF5080B10),
+                    color: const Color(0xF5070709),
                     border: const Border(
-                      left: BorderSide(color: Color(0x33FFFFFF), width: 1),
+                      left: BorderSide(color: AppTheme.borderLight, width: 0.9),
                     ),
                     boxShadow: [
                       BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.85),
+                        color: Colors.black.withValues(alpha: 0.9),
                         blurRadius: 36,
                         offset: const Offset(-12, 0),
                       ),
@@ -149,21 +194,18 @@ class QueueStageContent extends StatelessWidget {
                                       Container(
                                         padding: const EdgeInsets.all(8),
                                         decoration: BoxDecoration(
-                                          gradient: const LinearGradient(
-                                            colors: [AppTheme.primaryPink, AppTheme.accentPurple],
-                                            begin: Alignment.topLeft,
-                                            end: Alignment.bottomRight,
+                                          color: const Color(0x16FFFFFF),
+                                          borderRadius: BorderRadius.circular(11),
+                                          border: Border.all(
+                                            color: AppTheme.borderMedium,
+                                            width: 0.8,
                                           ),
-                                          borderRadius: BorderRadius.circular(10),
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: AppTheme.primaryPink.withValues(alpha: 0.35),
-                                              blurRadius: 10,
-                                              offset: const Offset(0, 3),
-                                            ),
-                                          ],
                                         ),
-                                        child: const Icon(LucideIcons.list_music, color: Colors.white, size: 18),
+                                        child: const Icon(
+                                          LucideIcons.list_music,
+                                          color: AppTheme.textPrimary,
+                                          size: 18,
+                                        ),
                                       ),
                                       const SizedBox(width: 10),
                                       Column(
@@ -202,7 +244,11 @@ class QueueStageContent extends StatelessWidget {
                                           visualDensity: VisualDensity.compact,
                                           onPressed: () => context.read<AudioProvider>().clearQueue(),
                                           tooltip: 'Vider la file',
-                                          icon: const Icon(LucideIcons.trash, size: 17, color: Colors.redAccent),
+                                          icon: const Icon(
+                                            LucideIcons.trash,
+                                            size: 17,
+                                            color: AppTheme.accentDestructiveSoft,
+                                          ),
                                         ),
                                       ],
                                       if (showCloseButton && onClose != null)
@@ -323,7 +369,7 @@ class QueueStageContent extends StatelessWidget {
                                               if (isCurrent) ...[
                                                 _MiniEqualizerBar(
                                                   isPlaying: isPlaying,
-                                                  color: AppTheme.primaryPink,
+                                                  color: AppTheme.accentPure,
                                                 ),
                                                 const SizedBox(width: 8),
                                               ],
@@ -370,7 +416,9 @@ class QueueStageContent extends StatelessWidget {
                                                   child: Icon(
                                                     LucideIcons.grip_vertical,
                                                     size: 18,
-                                                    color: isCurrent ? AppTheme.primaryPink : Colors.white38,
+                                                    color: isCurrent
+                                                        ? AppTheme.textPrimary
+                                                        : Colors.white38,
                                                   ),
                                                 ),
                                               ),
@@ -398,12 +446,12 @@ class QueueStageContent extends StatelessWidget {
                                 if (onClose != null)
                                   ElevatedButton(
                                     onPressed: onClose,
-                                    style: ElevatedButton.styleFrom(
-                                      backgroundColor: const Color(0x26FFFFFF),
-                                      foregroundColor: Colors.white,
-                                      elevation: 0,
-                                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                    style: AppTheme.glassOutlinedStyle(
+                                      borderRadius: 12,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 8,
+                                      ),
                                     ),
                                     child: const Text('Fermer', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                                   ),

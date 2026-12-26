@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../../models/track.dart';
 import '../database_service.dart';
+import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import '../network/url_security_policy.dart';
@@ -168,28 +169,25 @@ class YtStreamResolver {
 
   bool get _isApple => !kIsWeb && (Platform.isMacOS || Platform.isIOS);
 
-  /// Selects a stream that the current platform can actually decode and seek smoothly.
-  ///
-  /// Progressive MP4 (Tag 18 with ratebypass=yes) has full AAC audio and 100% reliable
-  /// seeking/streaming across AVPlayer (macOS, iOS) and Android without CDN throttling.
+  /// Selects a lightweight pure audio stream first so weak connections do not
+  /// waste 3x-5x bandwidth downloading invisible 360p H.264 video (`itag 18`).
+  /// Falls back to muxed MP4 (`ratebypass=yes`) only when pure audio is absent
+  /// or when [safeMode] is explicitly requested.
   YtStreamInfo? _selectPlatformAudioStream(YtStreamManifest manifest, {bool safeMode = false}) {
-    // 🛡️ Mode anti-blocage : Tag 18 garanti sans 403 (ratebypass=yes)
-    // Sur Apple (macOS/iOS) et en streaming, les requêtes Range complètes d'AVPlayer
-    // échouent avec une 403 sur les flux audio purs non-ratebypass (Tag 140).
-    // Tag 18 offre un flux AAC de même qualité (128 kbps) avec ratebypass=yes garanti.
-    final ratebypassStreams = manifest.muxed.where(
-      (stream) => (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) && stream.container == YtStreamContainer.mp4,
-    );
-    if (ratebypassStreams.isNotEmpty) {
-      return ratebypassStreams.first;
-    }
-
     if (safeMode) {
+      final ratebypassStreams = manifest.muxed.where(
+        (stream) =>
+            (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) &&
+            stream.container == YtStreamContainer.mp4,
+      );
+      if (ratebypassStreams.isNotEmpty) {
+        return ratebypassStreams.first;
+      }
       if (manifest.muxed.isNotEmpty) return manifest.muxed.withHighestBitrate();
     }
 
     if (_isApple) {
-      // 1. Priorité : Audio pur MP4 / AAC
+      // 1. Priorité : Audio pur MP4 / AAC (~128 kbps, 3x-5x plus léger que tag 18)
       final mp4AudioOnly = manifest.audioOnly.where(
         (stream) => stream.container == YtStreamContainer.mp4,
       );
@@ -203,7 +201,15 @@ class YtStreamResolver {
         return anyAudio.withHighestBitrate();
       }
 
-      // 3. Fallback : Flux muxé (vidéo + audio) avec le plus haut bitrate
+      // 3. Fallback : Flux muxé (vidéo + audio)
+      final ratebypassStreams = manifest.muxed.where(
+        (stream) =>
+            (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) &&
+            stream.container == YtStreamContainer.mp4,
+      );
+      if (ratebypassStreams.isNotEmpty) {
+        return ratebypassStreams.first;
+      }
       if (manifest.muxed.isNotEmpty) {
         return manifest.muxed.withHighestBitrate();
       }
@@ -217,6 +223,14 @@ class YtStreamResolver {
       return audioStreams.withHighestBitrate();
     }
 
+    final ratebypassStreams = manifest.muxed.where(
+      (stream) =>
+          (stream.tag == 18 || stream.url.toString().contains('ratebypass=yes')) &&
+          stream.container == YtStreamContainer.mp4,
+    );
+    if (ratebypassStreams.isNotEmpty) {
+      return ratebypassStreams.first;
+    }
     if (manifest.muxed.isNotEmpty) {
       return manifest.muxed.withHighestBitrate();
     }
@@ -333,7 +347,8 @@ class YtStreamResolver {
   }
 
   /// Résout l'identifiant YouTube d'un morceau
-  Future<String?> resolveVideoId(Track track) async {
+  Future<String?> resolveVideoId(Track track, {CancelToken? cancelToken}) async {
+    cancelToken?.throwIfCancelled();
     // Les morceaux ghost doivent être résolus strictement sur
     // "artiste" "morceau" "album", jamais par repli vidéo sans album.
     if (track.source == 'apple_import') {
@@ -356,7 +371,7 @@ class YtStreamResolver {
     final query = '${track.artist} ${track.title}'.trim();
     try {
       final results = await _ytClient
-          .searchVideos(query, limit: 15)
+          .searchVideos(query, limit: 15, cancelToken: cancelToken)
           .timeout(const Duration(seconds: 15));
       if (results.isNotEmpty) {
         final targetTitle = track.title.toLowerCase().trim();
@@ -417,6 +432,8 @@ class YtStreamResolver {
 
         return results.first.id;
       }
+    } on RequestCancelledException {
+      return null;
     } on TimeoutException {
       throw const NetworkTimeoutException();
     } on SocketException catch (e) {
@@ -433,39 +450,48 @@ class YtStreamResolver {
 
   /// Récupère le meilleur flux audio YouTube compatible AVPlayer Apple & Android (M4A/MP4/AAC en priorité)
   /// avec cache mémoire TTL et déduplication des requêtes en vol.
-  Future<YtStreamInfo?> getAudioStreamInfo(String videoId) async {
+  Future<YtStreamInfo?> getAudioStreamInfo(String videoId, {CancelToken? cancelToken}) async {
     if (!RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(videoId)) {
       if (kDebugMode) debugPrint('[StreamResolver] Identifiant vidéo invalide: "$videoId"');
       return null;
     }
+    if (cancelToken?.isCancelled == true) return null;
 
     final cached = _streamInfoCache[videoId];
     if (cached != null && DateTime.now().difference(cached.cachedAt) < _streamUrlTtl) {
       return cached.info;
     }
 
-    final inFlight = _streamInfoInFlight[videoId];
-    if (inFlight != null) {
-      try {
-        return await inFlight;
-      } catch (_) {
-        return null;
+    // Ne partage pas le même Future annulable entre plusieurs appelants :
+    // seul un appel sans cancelToken utilise la déduplication partagée.
+    if (cancelToken == null) {
+      final inFlight = _streamInfoInFlight[videoId];
+      if (inFlight != null) {
+        try {
+          return await inFlight;
+        } catch (_) {
+          return null;
+        }
       }
     }
 
-    final future = _fetchAudioStreamInfoUncached(videoId);
-    _streamInfoInFlight[videoId] = future;
+    final future = _fetchAudioStreamInfoUncached(videoId, cancelToken: cancelToken);
+    if (cancelToken == null) {
+      _streamInfoInFlight[videoId] = future;
+    }
     try {
       return await future;
     } finally {
-      _streamInfoInFlight.remove(videoId);
+      if (cancelToken == null) {
+        _streamInfoInFlight.remove(videoId);
+      }
     }
   }
 
-  Future<YtStreamInfo?> _fetchAudioStreamInfoUncached(String videoId) async {
+  Future<YtStreamInfo?> _fetchAudioStreamInfoUncached(String videoId, {CancelToken? cancelToken}) async {
     try {
       final manifest = await _ytClient
-          .getStreamManifest(videoId)
+          .getStreamManifest(videoId, cancelToken: cancelToken)
           .timeout(const Duration(seconds: 20));
 
       final selected = _selectPlatformAudioStream(manifest, safeMode: false) ??
@@ -480,6 +506,8 @@ class YtStreamResolver {
         }
         return selected;
       }
+    } on RequestCancelledException {
+      return null;
     } catch (e) {
       if (kDebugMode) debugPrint('[StreamResolver] ❌ Échec résolution flux autonome pour $videoId: $e');
     }
@@ -579,6 +607,7 @@ class YtStreamResolver {
     Track track, {
     dynamic tag,
     void Function(int bitrate)? onBitrateResolved,
+    CancelToken? cancelToken,
   }) async {
     // 1. Priorité absolue au fichier local téléchargé (0ms, 100% hors-ligne)
     if (track.isDownloaded && track.localFilePath != null) {
@@ -621,10 +650,13 @@ class YtStreamResolver {
     }
 
     // 3. Résolution YouTube
-    final videoId = await resolveVideoId(track);
+    if (cancelToken?.isCancelled == true) return null;
+    final videoId = await resolveVideoId(track, cancelToken: cancelToken);
+    if (cancelToken?.isCancelled == true) return null;
     if (videoId != null && videoId.isNotEmpty) {
       if (videoId != track.id) {
         final localWithId = await findExistingDownloadedFile(track, videoId: videoId);
+        if (cancelToken?.isCancelled == true) return null;
         if (localWithId != null) {
           if (kDebugMode) debugPrint('[StreamResolver] ⚡ Fichier local trouvé avec videoId: $localWithId');
           if (track.bitrate > 0) onBitrateResolved?.call(track.bitrate);
@@ -636,6 +668,7 @@ class YtStreamResolver {
         videoId,
         tag: tag,
         onBitrateResolved: onBitrateResolved,
+        cancelToken: cancelToken,
       );
       if (source != null) return source;
 
@@ -685,8 +718,9 @@ class YtStreamResolver {
     String videoId, {
     dynamic tag,
     void Function(int bitrate)? onBitrateResolved,
+    CancelToken? cancelToken,
   }) async {
-    final streamInfo = await getAudioStreamInfo(videoId);
+    final streamInfo = await getAudioStreamInfo(videoId, cancelToken: cancelToken);
     if (streamInfo != null) {
       final urlStr = streamInfo.url.toString();
       final isDirectFastStream = urlStr.contains('ratebypass=yes') || urlStr.contains('.m3u8');

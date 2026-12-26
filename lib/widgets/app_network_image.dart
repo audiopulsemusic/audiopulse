@@ -7,6 +7,7 @@ class AppNetworkImage extends StatelessWidget {
   final double? width;
   final double? height;
   final double borderRadius;
+  final BorderRadius? customBorderRadius;
   final BoxFit fit;
   final Widget? fallbackIcon;
 
@@ -16,6 +17,7 @@ class AppNetworkImage extends StatelessWidget {
     this.width,
     this.height,
     this.borderRadius = 8.0,
+    this.customBorderRadius,
     this.fit = BoxFit.cover,
     this.fallbackIcon,
   });
@@ -24,12 +26,12 @@ class AppNetworkImage extends StatelessWidget {
     return Container(
       width: width,
       height: height,
-      color: const Color(0xFF131720), // Fond très sombre pour le côté fantôme
+      color: const Color(0xFF111113), // Fond carbone neutre
       child: Center(
         child: fallbackIcon ??
             const Icon(
               LucideIcons.eighth_notes,
-              color: Color(0x40FFFFFF), // Blanc très transparent (mode fantôme)
+              color: Color(0x38FFFFFF),
               size: 24,
             ),
       ),
@@ -39,10 +41,11 @@ class AppNetworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cleanUrl = imageUrl.trim();
+    final effectiveRadius = customBorderRadius ?? BorderRadius.circular(borderRadius);
 
     if (cleanUrl.isEmpty) {
       return ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: effectiveRadius,
         child: _buildFallback(),
       );
     }
@@ -51,10 +54,15 @@ class AppNetworkImage extends StatelessWidget {
     // naturel de l'image : passer à la fois cacheWidth ET cacheHeight force
     // ResizeImage à étirer/écraser les pochettes non carrées (16:9, 4:3, portrait)
     // avant que BoxFit.cover puisse effectuer un zoom/recadrage centré.
+    // Lorsque width et height sont tous deux null (grilles, bannières, fond flouté),
+    // on borne le décodage à 512 px pour éviter les images RGBA pleine résolution en RAM.
+    const int defaultMaxCacheExtent = 512;
     final int? calculatedCacheHeight =
         height != null ? (height! * 2.0).round().clamp(64, 1024) : null;
-    final int? calculatedCacheWidth = (calculatedCacheHeight == null && width != null)
-        ? (width! * 2.0).round().clamp(64, 1024)
+    final int? calculatedCacheWidth = calculatedCacheHeight == null
+        ? (width != null
+            ? (width! * 2.0).round().clamp(64, 1024)
+            : defaultMaxCacheExtent)
         : null;
 
     // 1. Priorité absolue au fichier local sur disque (chemin direct ou URL déjà mise en cache local)
@@ -69,7 +77,10 @@ class AppNetworkImage extends StatelessWidget {
         fit: fit,
         cacheWidth: calculatedCacheWidth,
         cacheHeight: calculatedCacheHeight,
-        errorBuilder: (_, _, _) => _buildFallback(),
+        errorBuilder: (_, _, _) {
+          LocalArtworkService.instance.evictLocalPath(cleanUrl);
+          return _buildFallback();
+        },
       );
       if (isLocalYoutubeLetterboxed) {
         localWidget = Transform.scale(
@@ -78,7 +89,7 @@ class AppNetworkImage extends StatelessWidget {
         );
       }
       return ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: effectiveRadius,
         child: localWidget,
       );
     }
@@ -86,7 +97,7 @@ class AppNetworkImage extends StatelessWidget {
     // Si un chemin de fichier local est introuvable sur disque, afficher directement le fallback
     if (cleanUrl.startsWith('/') || cleanUrl.startsWith('file://')) {
       return ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
+        borderRadius: effectiveRadius,
         child: _buildFallback(),
       );
     }
@@ -109,7 +120,7 @@ class AppNetworkImage extends StatelessWidget {
         return Container(
           width: width,
           height: height,
-          color: const Color(0xFF0F172A),
+          color: const Color(0xFF0E0E10),
         );
       },
     );
@@ -123,7 +134,7 @@ class AppNetworkImage extends StatelessWidget {
     }
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
+      borderRadius: effectiveRadius,
       child: imageWidget,
     );
   }

@@ -6,6 +6,7 @@ import 'package:audiopulse_flutter/services/database_service.dart';
 import 'package:audiopulse_flutter/services/fetch/innertube/yt_innertube.dart';
 import 'package:audiopulse_flutter/services/fetch/yt_stream_resolver.dart';
 import 'package:audiopulse_flutter/services/local_artwork_service.dart';
+import 'package:audiopulse_flutter/services/network/cancel_token.dart';
 import 'package:audiopulse_flutter/theme/app_theme.dart';
 import 'package:audiopulse_flutter/widgets/mini_player.dart';
 import 'package:audiopulse_flutter/widgets/track_tile.dart';
@@ -28,6 +29,7 @@ class _CountingYtClient extends YtInnertubeClient {
     List<YtClientProfile>? profiles,
     bool verifyStreamReachability = true,
     Duration timeout = const Duration(seconds: 10),
+    CancelToken? cancelToken,
   }) async {
     manifestCalls++;
     await Future<void>.delayed(const Duration(milliseconds: 25));

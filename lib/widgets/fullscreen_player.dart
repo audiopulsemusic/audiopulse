@@ -1,5 +1,7 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
@@ -8,6 +10,9 @@ import '../services/local_artwork_service.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
 import 'album_playlist_stage.dart';
+import 'bottom_nav.dart';
+import 'glass_surface.dart';
+import 'mini_player.dart';
 import 'queue_drawer.dart';
 import 'track_metadata_badges.dart';
 
@@ -18,11 +23,27 @@ class FullScreenPlayer extends StatefulWidget {
   State<FullScreenPlayer> createState() => _FullScreenPlayerState();
 }
 
-class _FullScreenPlayerState extends State<FullScreenPlayer> {
+class _FullScreenPlayerState extends State<FullScreenPlayer>
+    with SingleTickerProviderStateMixin {
   final PageController _pageController = PageController(initialPage: 0);
+  final GlobalKey _rootKey = GlobalKey();
+  final GlobalKey _fullArtworkKey = GlobalKey();
+  // Clé globale permettant à Flutter de reparenter l'UNIQUE AppNetworkImage
+  // entre le disque de la page 0 et la couche en vol sans jamais le démonter.
+  final GlobalKey _sharedArtworkKey = GlobalKey();
   final Map<String, Color> _paletteCache = {};
   Color? _extractedColor;
   String _lastCoverUrl = '';
+  String _pendingCoverUrl = '';
+  Color? _pendingFallbackColor;
+
+  late final AnimationController _transitionController;
+  bool _lastIsOpen = false;
+  bool _shouldRender = false;
+  bool _isDraggingDismiss = false;
+  double _dragDistance = 0.0;
+  Rect? _cachedMiniRect;
+  Rect? _cachedFullRect;
 
   // État local de défilement fluide (zéro-latence à 60/120 FPS)
   bool _isDraggingScrubber = false;
@@ -31,9 +52,171 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
   int _secondaryPageMode = 0;
 
   @override
+  void initState() {
+    super.initState();
+    _transitionController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 480),
+      reverseDuration: const Duration(milliseconds: 520),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.dismissed && !_lastIsOpen && mounted) {
+          setState(() => _shouldRender = false);
+        } else if (status == AnimationStatus.completed &&
+            _lastIsOpen &&
+            mounted &&
+            _pendingCoverUrl.isNotEmpty) {
+          final cover = _pendingCoverUrl;
+          final fallback = _pendingFallbackColor ?? AppTheme.accentPure;
+          _pendingCoverUrl = '';
+          _extractColor(cover, fallback);
+        }
+      });
+
+    // Si le lecteur est déjà ouvert au premier build (ex. test widget / deep-link),
+    // on affiche immédiatement l'état ouvert sans animation initiale superflue.
+    final initiallyOpen = context.read<AudioProvider>().isFullPlayerOpen;
+    _lastIsOpen = initiallyOpen;
+    if (initiallyOpen) {
+      _shouldRender = true;
+      _transitionController.value = 1.0;
+    }
+  }
+
+  @override
   void dispose() {
+    _transitionController.dispose();
     _pageController.dispose();
     super.dispose();
+  }
+
+  Rect? _localRectOf(GlobalKey key) {
+    final targetBox = key.currentContext?.findRenderObject() as RenderBox?;
+    if (targetBox == null || !targetBox.hasSize) return null;
+    final globalPos = targetBox.localToGlobal(Offset.zero);
+    final rootBox = _rootKey.currentContext?.findRenderObject() as RenderBox?;
+    final rootOffset = (rootBox != null && rootBox.hasSize)
+        ? rootBox.localToGlobal(Offset.zero)
+        : Offset.zero;
+    return (globalPos - rootOffset) & targetBox.size;
+  }
+
+  void _captureRects() {
+    final mini = _localRectOf(MiniPlayer.artworkGlobalKey);
+    if (mini != null) _cachedMiniRect = mini;
+    final atPageZero =
+        !_pageController.hasClients || _pageController.offset.abs() < 1.0;
+    if (atPageZero) {
+      final full = _localRectOf(_fullArtworkKey);
+      if (full != null) _cachedFullRect = full;
+    }
+  }
+
+  Rect _resolvedMiniRect(Size size) {
+    final live = _localRectOf(MiniPlayer.artworkGlobalKey);
+    if (live != null) {
+      _cachedMiniRect = live;
+      return live;
+    }
+    if (_cachedMiniRect != null) return _cachedMiniRect!;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    return Rect.fromLTWH(
+      22,
+      size.height - safeBottom - 140,
+      MiniPlayer.artworkSize,
+      MiniPlayer.artworkSize,
+    );
+  }
+
+  Rect _resolvedFullRect(Size size) {
+    final atPageZero =
+        !_pageController.hasClients || _pageController.offset.abs() < 1.0;
+    if (atPageZero) {
+      final live = _localRectOf(_fullArtworkKey);
+      if (live != null) {
+        _cachedFullRect = live;
+        return live;
+      }
+    }
+    if (_cachedFullRect != null) return _cachedFullRect!;
+    final stageWidth = math.min(size.width, 640.0) - 28.0;
+    final discSize = math.max(180.0, stageWidth - 28.0);
+    final left = (size.width - discSize) / 2;
+    final top = (size.height - discSize) / 2 - 24;
+    return Rect.fromLTWH(left, top, discSize, discSize);
+  }
+
+  void _syncOpenState(bool isOpen) {
+    if (isOpen == _lastIsOpen) return;
+    _lastIsOpen = isOpen;
+
+    if (isOpen) {
+      _shouldRender = true;
+      _isDraggingDismiss = false;
+      _dragDistance = 0.0;
+      _captureRects();
+      _transitionController.forward(from: _transitionController.value);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_pageController.hasClients && _pageController.offset.abs() > 1.0) {
+          _pageController.jumpToPage(0);
+        }
+        _captureRects();
+      });
+    } else {
+      _captureRects();
+      // Ne jamais appeler jumpToPage de façon synchrone pendant build().
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_pageController.hasClients && _pageController.offset.abs() > 1.0) {
+          _pageController.jumpToPage(0);
+        }
+        _transitionController.reverse();
+      });
+    }
+  }
+
+  void _onDismissDragStart(DragStartDetails details) {
+    _captureRects();
+    _isDraggingDismiss = true;
+    _dragDistance = 0.0;
+  }
+
+  void _onDismissDragUpdate(DragUpdateDetails details) {
+    if (!_isDraggingDismiss) return;
+    _dragDistance = math.max(0.0, _dragDistance + details.delta.dy);
+    final progress = (1.0 - (_dragDistance / 320.0)).clamp(0.0, 1.0);
+    _transitionController.value = progress;
+  }
+
+  void _closePlayer(AudioProvider audio) {
+    if (!_lastIsOpen) return;
+    _lastIsOpen = false;
+    _captureRects();
+    if (_pageController.hasClients && _pageController.offset.abs() > 1.0) {
+      _pageController.jumpToPage(0);
+    }
+    _transitionController.reverse().whenComplete(() {
+      if (mounted && !_lastIsOpen) {
+        audio.setIsFullPlayerOpen(false);
+      }
+    });
+  }
+
+  void _onDismissDragEnd(DragEndDetails details, AudioProvider audio) {
+    if (!_isDraggingDismiss) return;
+    _isDraggingDismiss = false;
+    final velocity = details.primaryVelocity ?? 0.0;
+    if (velocity > 520 || _transitionController.value < 0.78) {
+      _closePlayer(audio);
+    } else {
+      _transitionController.forward();
+    }
+  }
+
+  void _onDismissDragCancel() {
+    if (!_isDraggingDismiss) return;
+    _isDraggingDismiss = false;
+    _transitionController.forward();
   }
 
   String _formatTime(Duration duration) {
@@ -43,7 +226,10 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
   }
 
   void _extractColor(String coverUrl, Color fallback) {
-    if (coverUrl.isEmpty || (coverUrl == _lastCoverUrl && _extractedColor != null)) return;
+    if (coverUrl.isEmpty ||
+        (coverUrl == _lastCoverUrl && _extractedColor != null)) {
+      return;
+    }
     _lastCoverUrl = coverUrl;
 
     if (_paletteCache.containsKey(coverUrl)) {
@@ -51,7 +237,8 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
       return;
     }
 
-    final localFile = LocalArtworkService.instance.resolveLocalFileSync(coverUrl);
+    final localFile =
+        LocalArtworkService.instance.resolveLocalFileSync(coverUrl);
     if (localFile == null &&
         (coverUrl.startsWith('/') || coverUrl.startsWith('file://'))) {
       setState(() => _extractedColor = fallback);
@@ -77,6 +264,62 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
     });
   }
 
+  void _openSecondaryPage(AudioProvider audio, Track track, int mode) {
+    setState(() => _secondaryPageMode = mode);
+    if (mode == 0) {
+      audio.loadAlbumTracks(track);
+    }
+    if (_pageController.hasClients) {
+      _pageController.animateToPage(
+        1,
+        duration: const Duration(milliseconds: 380),
+        curve: Curves.easeInOutCubic,
+      );
+    }
+  }
+
+  Widget _buildSharedArtwork(
+    String effectiveCover, {
+    required double width,
+    required double height,
+    required BorderRadius borderRadius,
+    required double glossOpacity,
+  }) {
+    return Stack(
+      key: _sharedArtworkKey,
+      fit: StackFit.expand,
+      children: [
+        AppNetworkImage(
+          key: const ValueKey('shared_player_artwork'),
+          imageUrl: effectiveCover,
+          width: width,
+          height: height,
+          customBorderRadius: borderRadius,
+        ),
+        if (glossOpacity > 0.05)
+          ClipRRect(
+            borderRadius: borderRadius,
+            child: Opacity(
+              opacity: glossOpacity,
+              child: const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0x24FFFFFF),
+                      Colors.transparent,
+                      Color(0x47000000),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final audio = context.read<AudioProvider>();
@@ -87,553 +330,697 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
     final isShuffle = context.select<AudioProvider, bool>((a) => a.isShuffle);
     final repeatMode = context.select<AudioProvider, String>((a) => a.repeatMode);
 
-    if (!isOpen || track == null) return const SizedBox.shrink();
+    _syncOpenState(isOpen);
+
+    if (!_shouldRender || track == null) return const SizedBox.shrink();
 
     final effectiveCover = track.effectiveCoverUrl;
-    final fallbackColor = AppTheme.parseHexColor(track.ambientColor);
-    _extractColor(effectiveCover, fallbackColor);
-    final dynamicAccentColor = _extractedColor ?? fallbackColor;
+    final sharedAccent =
+        context.select<AudioProvider, Color?>((a) => a.currentTrackAccentColor);
+    final fallbackColor =
+        sharedAccent ?? AppTheme.parseHexColor(track.ambientColor);
+    // Réutilise immédiatement la couleur d'accentuation partagée d'AudioProvider
+    // (évite un second décodage bitmap à l'ouverture du plein écran).
+    final dynamicAccentColor = sharedAccent ?? _extractedColor ?? fallbackColor;
+    if (sharedAccent == null &&
+        effectiveCover.isNotEmpty &&
+        effectiveCover != _lastCoverUrl) {
+      if (_paletteCache.containsKey(effectiveCover)) {
+        _lastCoverUrl = effectiveCover;
+        _extractedColor = _paletteCache[effectiveCover];
+      } else if (_transitionController.status == AnimationStatus.completed) {
+        _pendingCoverUrl = effectiveCover;
+        _pendingFallbackColor = fallbackColor;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _pendingCoverUrl.isEmpty) return;
+          final cover = _pendingCoverUrl;
+          final fallback = _pendingFallbackColor ?? AppTheme.accentPure;
+          _pendingCoverUrl = '';
+          _extractColor(cover, fallback);
+        });
+      } else {
+        _pendingCoverUrl = effectiveCover;
+        _pendingFallbackColor = fallbackColor;
+      }
+    }
 
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isDesktop = screenWidth >= 860;
+    return IgnorePointer(
+      ignoring: !isOpen && !_isDraggingDismiss,
+      child: Focus(
+        autofocus: isOpen,
+        onKeyEvent: (_, event) {
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.escape) {
+            _closePlayer(audio);
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: LayoutBuilder(
+          key: _rootKey,
+          builder: (context, constraints) {
+            final viewportSize = Size(constraints.maxWidth, constraints.maxHeight);
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Stack(
-        children: [
-          // Deep Dark Backdrop with Dynamic Blur & Lighting
-          Positioned.fill(
-            child: Container(
-              color: const Color(0xFF04060A),
-            ),
-          ),
+            return AnimatedBuilder(
+              animation: _transitionController,
+              builder: (context, child) {
+                final rawT = _transitionController.value;
+                // closeT : 0.0 = plein écran ouvert, 1.0 = réduit sur MiniPlayer
+                final closeT = 1.0 - rawT;
 
-          // Blurred Album Art Aura Background
-          Positioned.fill(
-            child: Opacity(
-              opacity: 0.22,
-              child: AppNetworkImage(
-                imageUrl: effectiveCover,
-                fit: BoxFit.cover,
-              ),
-            ),
-          ),
+                // Acte 1 (0.00 -> 0.34) : le cercle néon & l'anneau se réduisent et s'estompent
+                final ringProgress = 1.0 -
+                    const Interval(0.00, 0.34, curve: Curves.easeInCubic)
+                        .transform(closeT);
+                // Acte 2 (0.08 -> 0.54) : le cadran puis l'interface disparaissent progressivement
+                final dialProgress = 1.0 -
+                    const Interval(0.08, 0.38, curve: Curves.easeInCubic)
+                        .transform(closeT);
+                final chromeProgress = 1.0 -
+                    const Interval(0.16, 0.54, curve: Curves.easeInOutCubic)
+                        .transform(closeT);
+                final backdropProgress = 1.0 -
+                    const Interval(0.32, 0.90, curve: Curves.easeInOutCubic)
+                        .transform(closeT);
+                // Acte 3 (0.24 -> 1.00) : l'UNIQUE image d'album se déplace, rétrécit
+                // et se transforme du cercle en carré Golden Arc du MiniPlayer
+                final flightT =
+                    const Interval(0.24, 1.00, curve: Curves.easeInOutCubic)
+                        .transform(closeT);
+                final isInFlight = flightT > 0.001;
 
-          // Ambient Color Nebulas with Dynamic Extracted Tone
-          Positioned(
-            top: -100,
-            left: isDesktop ? 100 : -40,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 600),
-              curve: Curves.easeOutCubic,
-              width: 450,
-              height: 450,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: dynamicAccentColor.withValues(alpha: 0.35),
-                boxShadow: [
-                  BoxShadow(
-                    color: dynamicAccentColor.withValues(alpha: 0.45),
-                    blurRadius: 180,
-                    spreadRadius: 90,
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Positioned(
-            bottom: -90,
-            right: isDesktop ? 120 : -50,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 600),
-              curve: Curves.easeOutCubic,
-              width: 400,
-              height: 400,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: dynamicAccentColor.withValues(alpha: 0.22),
-                boxShadow: [
-                  BoxShadow(
-                    color: dynamicAccentColor.withValues(alpha: 0.35),
-                    blurRadius: 160,
-                    spreadRadius: 80,
-                  ),
-                ],
-              ),
-            ),
-          ),
+                final miniRect = _resolvedMiniRect(viewportSize);
+                final fullRect = _resolvedFullRect(viewportSize);
+                final currentRect = Rect.lerp(fullRect, miniRect, flightT)!;
+                final fullRadius = BorderRadius.circular(fullRect.width / 2);
+                final currentRadius = BorderRadius.lerp(
+                  fullRadius,
+                  MiniPlayer.artworkBorderRadius,
+                  flightT,
+                )!;
 
-          // Top Accent Glow line
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 2,
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.transparent,
-                    dynamicAccentColor.withValues(alpha: 0.8),
-                    AppTheme.primaryPink.withValues(alpha: 0.8),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-            ),
-          ),
+                return Stack(
+                  children: [
+                    // 1. Fond noir absolu unifié derrière les deux slides
+                    Positioned.fill(
+                      child: Opacity(
+                        opacity: backdropProgress,
+                        child: const ColoredBox(color: AppTheme.background),
+                      ),
+                    ),
 
-          // Vertical PageView to slide down to album playlist or queue
-          PageView(
-            controller: _pageController,
-            scrollDirection: Axis.vertical,
-            onPageChanged: (index) {
-              if (index == 1 && _secondaryPageMode == 0) {
-                audio.loadAlbumTracks(track);
-              }
-            },
-            children: [
-              // Page 0: Main FullScreen Player Layout
-              _buildMainPlayerStage(
-                context,
-                audio,
-                track,
-                dynamicAccentColor,
-                isDesktop,
-                isPlaying: isPlaying,
-                duration: duration,
-                isShuffle: isShuffle,
-                repeatMode: repeatMode,
-              ),
-
-              // Page 1: Album Playlist or Queue on the same stage base
-              if (_secondaryPageMode == 0)
-                AlbumPlaylistStage(
-                  title: track.album.isNotEmpty ? track.album : track.title,
-                  artist: track.artist,
-                  coverUrl: effectiveCover,
-                  genre: track.genre,
-                  ambientColor: dynamicAccentColor,
-                  closeLabel: 'Glisser vers le bas pour revenir au lecteur',
-                  onClose: () => _pageController.animateToPage(
-                    0,
-                    duration: const Duration(milliseconds: 400),
-                    curve: Curves.easeInOutCubic,
-                  ),
-                )
-              else
-                SafeArea(
-                  child: Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.only(top: 14, bottom: 8),
-                        child: InkWell(
-                          onTap: () => _pageController.animateToPage(
-                            0,
-                            duration: const Duration(milliseconds: 400),
-                            curve: Curves.easeInOutCubic,
-                          ),
-                          child: Column(
+                    // 2. PageView vertical : Page 0 = Lecteur autonome / Page 1 = Album ou File d'attente
+                    Positioned.fill(
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: NotificationListener<OverscrollNotification>(
+                          onNotification: (notification) {
+                            final atTop = _pageController.hasClients &&
+                                (_pageController.page ?? 0) <= 0.01;
+                            if (atTop &&
+                                notification.overscroll < -6 &&
+                                notification.dragDetails != null &&
+                                !_isDraggingScrubber) {
+                              _closePlayer(audio);
+                              return true;
+                            }
+                            return false;
+                          },
+                          child: PageView(
+                            controller: _pageController,
+                            scrollDirection: Axis.vertical,
+                            onPageChanged: (index) {
+                              if (index == 1 && _secondaryPageMode == 0) {
+                                audio.loadAlbumTracks(track);
+                              }
+                            },
                             children: [
-                              Icon(
-                                LucideIcons.chevron_down,
-                                size: 16,
-                                color: dynamicAccentColor.withValues(alpha: 0.8),
+                              // Page 0 : Lecteur autonome (fond glacé + néon + pochette + cadran soudés ensemble)
+                              _buildPlayerSlide(
+                                context,
+                                audio,
+                                track,
+                                effectiveCover,
+                                dynamicAccentColor,
+                                isPlaying: isPlaying,
+                                duration: duration,
+                                isShuffle: isShuffle,
+                                repeatMode: repeatMode,
+                                backdropProgress: backdropProgress,
+                                chromeProgress: chromeProgress,
+                                ringProgress: ringProgress,
+                                dialProgress: dialProgress,
+                                artworkInFlight: isInFlight,
                               ),
-                              const SizedBox(height: 4),
-                              const Text(
-                                'Glisser vers le bas pour revenir au lecteur',
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                  color: AppTheme.textMuted,
-                                  letterSpacing: 1.1,
-                                ),
+
+                              // Page 1 : Album ou File d'attente sur fond noir absolu (#000000) strictement identique
+                              ColoredBox(
+                                color: AppTheme.background,
+                                child: _secondaryPageMode == 0
+                                    ? AlbumPlaylistStage(
+                                        title: track.album.isNotEmpty
+                                            ? track.album
+                                            : track.title,
+                                        artist: track.artist,
+                                        coverUrl: effectiveCover,
+                                        genre: track.genre,
+                                        ambientColor: dynamicAccentColor,
+                                        closeLabel:
+                                            'Glisser vers le bas pour revenir au lecteur',
+                                        onClose: () =>
+                                            _pageController.animateToPage(
+                                          0,
+                                          duration:
+                                              const Duration(milliseconds: 400),
+                                          curve: Curves.easeInOutCubic,
+                                        ),
+                                      )
+                                    : SafeArea(
+                                        child: Column(
+                                          children: [
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 14,
+                                                bottom: 8,
+                                              ),
+                                              child: InkWell(
+                                                onTap: () => _pageController
+                                                    .animateToPage(
+                                                  0,
+                                                  duration: const Duration(
+                                                    milliseconds: 400,
+                                                  ),
+                                                  curve: Curves.easeInOutCubic,
+                                                ),
+                                                child: Column(
+                                                  children: [
+                                                    Icon(
+                                                      LucideIcons.chevron_down,
+                                                      size: 16,
+                                                      color: dynamicAccentColor
+                                                          .withValues(
+                                                        alpha: 0.8,
+                                                      ),
+                                                    ),
+                                                    const SizedBox(height: 4),
+                                                    const Text(
+                                                      'Glisser vers le bas pour revenir au lecteur',
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        color:
+                                                            AppTheme.textMuted,
+                                                        letterSpacing: 1.1,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                            const Expanded(
+                                              child: QueueStageContent(
+                                                showCloseButton: false,
+                                                showBottomBar: false,
+                                                showDragIndicator: false,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                               ),
                             ],
                           ),
                         ),
                       ),
-                      const Expanded(
-                        child: QueueStageContent(
-                          showCloseButton: false,
-                          showBottomBar: false,
-                          showDragIndicator: false,
+                    ),
+
+                    // 3. Acte 3 : Même instance d'image d'album reparentée en vol
+                    // vers la vignette Golden Arc du MiniPlayer (uniquement pendant flightT > 0)
+                    if (isInFlight)
+                      Positioned.fromRect(
+                        rect: currentRect,
+                        child: IgnorePointer(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: currentRadius,
+                              border: Border.all(
+                                color: const Color(0x26FFFFFF),
+                                width: 0.8,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: dynamicAccentColor.withValues(
+                                    alpha: 0.42 * ringProgress,
+                                  ),
+                                  blurRadius: 18 + 30 * ringProgress,
+                                  spreadRadius: 2 * ringProgress,
+                                ),
+                                BoxShadow(
+                                  color: Color.fromRGBO(0, 0, 0, 0.4 * flightT),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: _buildSharedArtwork(
+                              effectiveCover,
+                              width: currentRect.width,
+                              height: currentRect.height,
+                              borderRadius: currentRadius,
+                              glossOpacity: rawT,
+                            ),
+                          ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ],
+                  ],
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }
 
-  // 1. Core Player Stage Page
-  Widget _buildMainPlayerStage(
+  // Slide 0 complet et autonome : fond glacé, néon, disque, cadran et contrôles
+  // vivent tous dans le même arbre et ne peuvent jamais se désynchroniser.
+  Widget _buildPlayerSlide(
     BuildContext context,
     AudioProvider audio,
     Track track,
-    Color dynamicAccentColor,
-    bool isDesktop, {
+    String effectiveCover,
+    Color dynamicAccentColor, {
     required bool isPlaying,
     required Duration duration,
     required bool isShuffle,
     required String repeatMode,
+    required double backdropProgress,
+    required double chromeProgress,
+    required double ringProgress,
+    required double dialProgress,
+    required bool artworkInFlight,
   }) {
-    return SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
-            child: Column(
+    return Stack(
+      children: [
+        // Fond exclusif du slide lecteur : pochette floutée + glace polie translucide subtile
+        Positioned.fill(
+          child: Opacity(
+            opacity: backdropProgress,
+            child: Stack(
               children: [
-                // Top Navigation Bar
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      // Close button
-                      IconButton(
-                        onPressed: () => audio.setIsFullPlayerOpen(false),
-                        tooltip: 'Réduire le lecteur',
-                        style: IconButton.styleFrom(
-                          backgroundColor: const Color(0x2AFFFFFF),
-                          hoverColor: const Color(0x4DFFFFFF),
-                          padding: const EdgeInsets.all(10),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            side: const BorderSide(color: Color(0x33FFFFFF)),
-                          ),
-                        ),
-                        icon: const Icon(LucideIcons.chevron_down, color: Colors.white, size: 22),
-                      ),
-
-                      // Center Album Name
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                track.album.isNotEmpty ? track.album : 'Audio Pulse',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                  letterSpacing: -0.2,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                const Positioned.fill(
+                  child: ColoredBox(color: AppTheme.background),
                 ),
-
-                // Main Stage Area (Circular Scrubber + Artwork + Centered Time + Aligned Title & Artist)
-                Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: _buildLargeArtworkAndHeader(
-                        track,
-                        dynamicAccentColor,
-                        audio,
-                        isPlaying: isPlaying,
-                        duration: duration,
-                      ),
+                Positioned.fill(
+                  child: Opacity(
+                    opacity: 0.28,
+                    child: AppNetworkImage(
+                      imageUrl: effectiveCover,
+                      fit: BoxFit.cover,
                     ),
                   ),
                 ),
-
-                const SizedBox(height: 12),
-
-                // Unified Bottom Control Dock (Controls + Merged Action Buttons)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xCC0E121A),
-                    borderRadius: BorderRadius.circular(26),
-                    border: Border.all(color: const Color(0x33FFFFFF)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.7),
-                        blurRadius: 30,
-                        offset: const Offset(0, 10),
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                        child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color(0xA6000000),
+                                Color(0x7A060608),
+                                Color(0xB8000000),
+                              ],
+                              stops: [0.0, 0.48, 1.0],
+                            ),
+                          ),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: RadialGradient(
+                                center: Alignment(0.0, -0.25),
+                                radius: 1.0,
+                                colors: [
+                                  Color(0x14FFFFFF),
+                                  Colors.transparent,
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      BoxShadow(
-                        color: dynamicAccentColor.withValues(alpha: 0.2),
-                        blurRadius: 20,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // 1. Playback Controls Row
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          // Left: Shuffle button
-                          IconButton(
-                            onPressed: () => audio.toggleShuffle(),
-                            tooltip: 'Lecture aléatoire',
-                            style: IconButton.styleFrom(
-                              backgroundColor: isShuffle ? dynamicAccentColor.withValues(alpha: 0.25) : Colors.transparent,
-                            ),
-                            icon: Icon(
-                              LucideIcons.shuffle,
-                              size: 19,
-                              color: isShuffle ? dynamicAccentColor : AppTheme.textSecondary,
-                            ),
-                          ),
-
-                          // Center Transport Controls
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              // Previous
-                              IconButton(
-                                onPressed: () => audio.playPrevious(),
-                                tooltip: 'Morceau précédent',
-                                icon: const Icon(
-                                  LucideIcons.skip_back,
-                                  size: 24,
-                                  color: Colors.white,
-                                ),
-                              ),
-
-                              const SizedBox(width: 14),
-
-                              // Hero Play/Pause Button
-                              GestureDetector(
-                                onTap: () => audio.togglePlayPause(),
-                                child: Container(
-                                  width: 60,
-                                  height: 60,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: dynamicAccentColor,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: dynamicAccentColor.withValues(alpha: 0.55),
-                                        blurRadius: 20,
-                                        offset: const Offset(0, 4),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Center(
-                                    child: Icon(
-                                      isPlaying ? LucideIcons.pause : LucideIcons.play,
-                                      size: 26,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                              const SizedBox(width: 14),
-
-                              // Next
-                              IconButton(
-                                onPressed: () => audio.playNext(),
-                                tooltip: 'Morceau suivant',
-                                icon: const Icon(
-                                  LucideIcons.skip_forward,
-                                  size: 24,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-
-                          // Right: Repeat mode button
-                          IconButton(
-                            onPressed: () => audio.toggleRepeat(),
-                            tooltip: 'Mode répétition',
-                            style: IconButton.styleFrom(
-                              backgroundColor: repeatMode != 'off' ? dynamicAccentColor.withValues(alpha: 0.25) : Colors.transparent,
-                            ),
-                            icon: Icon(
-                              repeatMode == 'one' ? LucideIcons.repeat_1 : LucideIcons.repeat,
-                              size: 19,
-                              color: repeatMode != 'off' ? dynamicAccentColor : AppTheme.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 12),
-                      const Divider(color: Color(0x1AFFFFFF), height: 1),
-                      const SizedBox(height: 12),
-
-                      // 2. Merged Actions: [ Album ] & [ File d'attente ] & [ Téléchargement hors-ligne ]
-                      Row(
-                        children: [
-                          // Afficher l'album
-                          Expanded(
-                            child: InkWell(
-                              onTap: () {
-                                setState(() => _secondaryPageMode = 0);
-                                audio.loadAlbumTracks(track);
-                                _pageController.animateToPage(
-                                  1,
-                                  duration: const Duration(milliseconds: 380),
-                                  curve: Curves.easeInOutCubic,
-                                );
-                              },
-                              borderRadius: BorderRadius.circular(16),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                decoration: BoxDecoration(
-                                  color: const Color(0x1FFFFFFF),
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(color: const Color(0x2EFFFFFF)),
-                                ),
-                                child: const Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(LucideIcons.disc, size: 14, color: AppTheme.accentEmerald),
-                                    SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        'Album',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.white,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-
-                          const SizedBox(width: 8),
-
-                          // File d'attente
-                          Expanded(
-                            child: InkWell(
-                              onTap: () {
-                                setState(() => _secondaryPageMode = 1);
-                                _pageController.animateToPage(
-                                  1,
-                                  duration: const Duration(milliseconds: 380),
-                                  curve: Curves.easeInOutCubic,
-                                );
-                              },
-                              borderRadius: BorderRadius.circular(16),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                decoration: BoxDecoration(
-                                  color: const Color(0x1FFFFFFF),
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(color: const Color(0x2EFFFFFF)),
-                                ),
-                                child: const Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(LucideIcons.list_music, size: 14, color: Colors.white70),
-                                    SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        'File d\'attente',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.white,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-
-                          const SizedBox(width: 8),
-
-                          // Téléchargement hors-ligne
-                          Expanded(
-                            child: InkWell(
-                              onTap: () => audio.toggleDownload(track.id, track),
-                              borderRadius: BorderRadius.circular(16),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
-                                decoration: BoxDecoration(
-                                  color: track.isDownloaded
-                                      ? const Color(0x2210B981)
-                                      : const Color(0x1FFFFFFF),
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: track.isDownloaded
-                                        ? AppTheme.accentEmerald
-                                        : const Color(0x2EFFFFFF),
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Icon(
-                                      track.isDownloaded ? LucideIcons.circle_check : LucideIcons.download,
-                                      size: 14,
-                                      color: track.isDownloaded
-                                          ? AppTheme.accentEmerald
-                                          : AppTheme.textSecondary,
-                                    ),
-                                    const SizedBox(width: 5),
-                                    Flexible(
-                                      child: Text(
-                                        track.isDownloaded ? 'Téléchargé' : 'Télécharger',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                          color: track.isDownloaded
-                                              ? AppTheme.accentEmerald
-                                              : Colors.white,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ],
             ),
           ),
         ),
-      ),
+
+        // Contenu du lecteur
+        SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                child: Column(
+                  children: [
+                    // Poignée supérieure (swipe vers le bas, clic ou Échap sur Mac)
+                    Opacity(
+                      opacity: chromeProgress,
+                      child: Transform.translate(
+                        offset: Offset(0, -(1.0 - chromeProgress) * 14),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: Tooltip(
+                            message:
+                                'Glisser vers le bas, cliquer ou Échap pour réduire',
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => _closePlayer(audio),
+                              onVerticalDragStart: _onDismissDragStart,
+                              onVerticalDragUpdate: _onDismissDragUpdate,
+                              onVerticalDragEnd: (details) =>
+                                  _onDismissDragEnd(details, audio),
+                              onVerticalDragCancel: _onDismissDragCancel,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                  horizontal: 36,
+                                ),
+                                child: Container(
+                                  width: 42,
+                                  height: 4.5,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x52FFFFFF),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    // Zone circulaire centrale + horodatage + titre / artiste
+                    Expanded(
+                      child: Center(
+                        child: SingleChildScrollView(
+                          clipBehavior: Clip.none,
+                          physics: const BouncingScrollPhysics(),
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: _buildLargeArtworkAndHeader(
+                            track,
+                            effectiveCover,
+                            dynamicAccentColor,
+                            audio,
+                            isPlaying: isPlaying,
+                            duration: duration,
+                            isShuffle: isShuffle,
+                            repeatMode: repeatMode,
+                            chromeProgress: chromeProgress,
+                            ringProgress: ringProgress,
+                            dialProgress: dialProgress,
+                            artworkInFlight: artworkInFlight,
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    // Dock inférieur compact en glace translucide Golden Arc
+                    Opacity(
+                      opacity: chromeProgress,
+                      child: Transform.translate(
+                        offset: Offset(0, (1.0 - chromeProgress) * 18),
+                        child: GlassSurface(
+                          borderRadius: BottomNavBar.dockOuterRadius,
+                          blurSigma: 16,
+                          color: const Color(0x2E050507),
+                          borderColor: const Color(0x4DFFFFFF),
+                          borderWidth: BottomNavBar.dockBorderWidth,
+                          padding: const EdgeInsets.all(BottomNavBar.dockInnerPad),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0xCC000000),
+                              blurRadius: 28,
+                              offset: Offset(0, 10),
+                              blurStyle: BlurStyle.outer,
+                            ),
+                          ],
+                          child: Row(
+                            children: [
+                              // Album (angles gauches concentriques = 21.0)
+                              Expanded(
+                                child: InkWell(
+                                  onTap: () =>
+                                      _openSecondaryPage(audio, track, 0),
+                                  borderRadius: const BorderRadius.only(
+                                    topLeft: Radius.circular(
+                                      BottomNavBar.arcCornerRadius,
+                                    ),
+                                    topRight: Radius.circular(
+                                      BottomNavBar.tightCornerRadius,
+                                    ),
+                                    bottomLeft: Radius.circular(
+                                      BottomNavBar.arcCornerRadius,
+                                    ),
+                                    bottomRight: Radius.circular(
+                                      BottomNavBar.tightCornerRadius,
+                                    ),
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 11,
+                                      horizontal: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x14FFFFFF),
+                                      borderRadius: const BorderRadius.only(
+                                        topLeft: Radius.circular(
+                                          BottomNavBar.arcCornerRadius,
+                                        ),
+                                        topRight: Radius.circular(
+                                          BottomNavBar.tightCornerRadius,
+                                        ),
+                                        bottomLeft: Radius.circular(
+                                          BottomNavBar.arcCornerRadius,
+                                        ),
+                                        bottomRight: Radius.circular(
+                                          BottomNavBar.tightCornerRadius,
+                                        ),
+                                      ),
+                                      border: Border.all(
+                                        color: const Color(0x24FFFFFF),
+                                        width: 0.75,
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          LucideIcons.disc,
+                                          size: 14,
+                                          color: AppTheme.textSilver,
+                                        ),
+                                        SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            'Album',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white,
+                                              shadows: [
+                                                Shadow(
+                                                  color: Color(0xAA000000),
+                                                  blurRadius: 6,
+                                                ),
+                                              ],
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+
+                              const SizedBox(width: 6),
+
+                              // File d'attente (angles tendus = 8.0)
+                              Expanded(
+                                child: InkWell(
+                                  onTap: () =>
+                                      _openSecondaryPage(audio, track, 1),
+                                  borderRadius: BorderRadius.circular(
+                                    BottomNavBar.tightCornerRadius,
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 11,
+                                      horizontal: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0x14FFFFFF),
+                                      borderRadius: BorderRadius.circular(
+                                        BottomNavBar.tightCornerRadius,
+                                      ),
+                                      border: Border.all(
+                                        color: const Color(0x24FFFFFF),
+                                        width: 0.75,
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          LucideIcons.list_music,
+                                          size: 14,
+                                          color: AppTheme.textSilver,
+                                        ),
+                                        SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            'File d\'attente',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white,
+                                              shadows: [
+                                                Shadow(
+                                                  color: Color(0xAA000000),
+                                                  blurRadius: 6,
+                                                ),
+                                              ],
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+
+                              const SizedBox(width: 6),
+
+                              // Télécharger (angles droits concentriques = 21.0)
+                              Expanded(
+                                child: InkWell(
+                                  onTap: () =>
+                                      audio.toggleDownload(track.id, track),
+                                  borderRadius: const BorderRadius.only(
+                                    topLeft: Radius.circular(
+                                      BottomNavBar.tightCornerRadius,
+                                    ),
+                                    topRight: Radius.circular(
+                                      BottomNavBar.arcCornerRadius,
+                                    ),
+                                    bottomLeft: Radius.circular(
+                                      BottomNavBar.tightCornerRadius,
+                                    ),
+                                    bottomRight: Radius.circular(
+                                      BottomNavBar.arcCornerRadius,
+                                    ),
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 11,
+                                      horizontal: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: track.isDownloaded
+                                          ? const Color(0x26FFFFFF)
+                                          : const Color(0x14FFFFFF),
+                                      borderRadius: const BorderRadius.only(
+                                        topLeft: Radius.circular(
+                                          BottomNavBar.tightCornerRadius,
+                                        ),
+                                        topRight: Radius.circular(
+                                          BottomNavBar.arcCornerRadius,
+                                        ),
+                                        bottomLeft: Radius.circular(
+                                          BottomNavBar.tightCornerRadius,
+                                        ),
+                                        bottomRight: Radius.circular(
+                                          BottomNavBar.arcCornerRadius,
+                                        ),
+                                      ),
+                                      border: Border.all(
+                                        color: track.isDownloaded
+                                            ? const Color(0x52FFFFFF)
+                                            : const Color(0x24FFFFFF),
+                                        width: 0.75,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        Icon(
+                                          track.isDownloaded
+                                              ? LucideIcons.circle_check
+                                              : LucideIcons.download,
+                                          size: 14,
+                                          color: track.isDownloaded
+                                              ? AppTheme.textPrimary
+                                              : AppTheme.textSilver,
+                                        ),
+                                        const SizedBox(width: 5),
+                                        Flexible(
+                                          child: Text(
+                                            track.isDownloaded
+                                                ? 'Téléchargé'
+                                                : 'Télécharger',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: track.isDownloaded
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w600,
+                                              color: Colors.white,
+                                              shadows: const [
+                                                Shadow(
+                                                  color: Color(0xAA000000),
+                                                  blurRadius: 6,
+                                                ),
+                                              ],
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
-
-
 
   double _distanceToCenter(Offset localPosition, double size) {
     final center = Offset(size / 2, size / 2);
@@ -653,12 +1040,16 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
     return (angle / (2 * math.pi)).clamp(0.0, 1.0);
   }
 
-  void _onScrubberPanDown(DragDownDetails details, double scrubberSize, double artworkRadius) {
+  void _onScrubberPanDown(
+    DragDownDetails details,
+    double scrubberSize,
+    double artworkRadius,
+  ) {
     final distance = _distanceToCenter(details.localPosition, scrubberSize);
-    // Uniquement actif sur l'anneau / curseur extérieur (pas sur le disque d'album)
     if (distance >= artworkRadius - 4) {
       _isDraggingScrubber = true;
-      _dragProgress = _calculateAngleFraction(details.localPosition, scrubberSize);
+      _dragProgress =
+          _calculateAngleFraction(details.localPosition, scrubberSize);
       setState(() {});
     } else {
       _isDraggingScrubber = false;
@@ -667,7 +1058,8 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
 
   void _onScrubberPanUpdate(DragUpdateDetails details, double scrubberSize) {
     if (_isDraggingScrubber) {
-      _dragProgress = _calculateAngleFraction(details.localPosition, scrubberSize);
+      _dragProgress =
+          _calculateAngleFraction(details.localPosition, scrubberSize);
       setState(() {});
     }
   }
@@ -677,7 +1069,8 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
       _isDraggingScrubber = false;
       final totalSeconds = audio.duration.inSeconds;
       if (totalSeconds > 0) {
-        final targetSeconds = (_dragProgress * totalSeconds).toInt().clamp(0, totalSeconds);
+        final targetSeconds =
+            (_dragProgress * totalSeconds).toInt().clamp(0, totalSeconds);
         audio.seek(Duration(seconds: targetSeconds));
       }
       setState(() {});
@@ -691,29 +1084,40 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
     }
   }
 
-  void _onScrubberTapUp(TapUpDetails details, double scrubberSize, double artworkRadius, AudioProvider audio) {
+  void _onScrubberTapUp(
+    TapUpDetails details,
+    double scrubberSize,
+    double artworkRadius,
+    AudioProvider audio,
+  ) {
     final distance = _distanceToCenter(details.localPosition, scrubberSize);
     if (distance < artworkRadius - 4) {
-      // Tap sur la photo d'album : Pause / Reprise instantanée
       audio.togglePlayPause();
     } else {
-      // Tap sur l'anneau extérieur : changement de position immédiat
-      final progress = _calculateAngleFraction(details.localPosition, scrubberSize);
+      final progress =
+          _calculateAngleFraction(details.localPosition, scrubberSize);
       final totalSeconds = audio.duration.inSeconds;
       if (totalSeconds > 0) {
-        final targetSeconds = (progress * totalSeconds).toInt().clamp(0, totalSeconds);
+        final targetSeconds =
+            (progress * totalSeconds).toInt().clamp(0, totalSeconds);
         audio.seek(Duration(seconds: targetSeconds));
       }
     }
   }
 
-  // Large Artwork with Circular Progress Scrubber + Time + Aligned Title & Artist
   Widget _buildLargeArtworkAndHeader(
     Track track,
+    String effectiveCover,
     Color ambientColor,
     AudioProvider audio, {
     required bool isPlaying,
     required Duration duration,
+    required bool isShuffle,
+    required String repeatMode,
+    required double chromeProgress,
+    required double ringProgress,
+    required double dialProgress,
+    required bool artworkInFlight,
   }) {
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -727,149 +1131,286 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // 1. Time display (01:23 | 03:40) isolé via ValueListenableBuilder
-            ValueListenableBuilder<Duration>(
-              valueListenable: audio.positionNotifier,
-              builder: (context, pos, _) {
-                final currentSeconds = _isDraggingScrubber
-                    ? (_dragProgress * durationSeconds).toInt()
-                    : pos.inSeconds;
-                final displayPosition = Duration(seconds: currentSeconds);
-                return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: const Color(0x1FFFFFFF),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0x22FFFFFF)),
-                  ),
-                  child: Text(
-                    '${_formatTime(displayPosition)} | ${_formatTime(duration)}',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
-                      letterSpacing: 0.8,
-                      fontFamily: 'monospace',
-                    ),
-                  ),
-                );
-              },
+            // 1. Horodatage (Acte 2)
+            Opacity(
+              opacity: chromeProgress,
+              child: Transform.translate(
+                offset: Offset(0, -(1.0 - chromeProgress) * 10),
+                child: ValueListenableBuilder<Duration>(
+                  valueListenable: audio.positionNotifier,
+                  builder: (context, pos, _) {
+                    final currentSeconds = _isDraggingScrubber
+                        ? (_dragProgress * durationSeconds).toInt()
+                        : pos.inSeconds;
+                    final displayPosition = Duration(seconds: currentSeconds);
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 5.5,
+                      ),
+                      decoration: AppTheme.polishedGlassPill(),
+                      child: Text(
+                        '${_formatTime(displayPosition)} | ${_formatTime(duration)}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textSilver,
+                          letterSpacing: 0.9,
+                          fontFamily: 'monospace',
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
             ),
 
             const SizedBox(height: 18),
 
-            // 2. Interactive Circular Scrubber surrounding the Artwork (Zone réduite à l'anneau extérieur)
+            // 2. Scrubber circulaire + néon + disque d'album + cadran glacé (tous soudés)
             GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onPanDown: (details) => _onScrubberPanDown(details, scrubberSize, artworkRadius),
-              onPanUpdate: (details) => _onScrubberPanUpdate(details, scrubberSize),
+              onPanDown: (details) =>
+                  _onScrubberPanDown(details, scrubberSize, artworkRadius),
+              onPanUpdate: (details) =>
+                  _onScrubberPanUpdate(details, scrubberSize),
               onPanEnd: (details) => _onScrubberPanEnd(details, audio),
               onPanCancel: _onScrubberPanCancel,
-              onTapUp: (details) => _onScrubberTapUp(details, scrubberSize, artworkRadius, audio),
+              onTapUp: (details) =>
+                  _onScrubberTapUp(details, scrubberSize, artworkRadius, audio),
               child: SizedBox(
                 width: scrubberSize,
                 height: scrubberSize,
                 child: Stack(
                   alignment: Alignment.center,
                   children: [
-                    // Circular Scrubber Canvas (isolé via ValueListenableBuilder)
+                    // Acte 1 : Anneau de progression circulaire
                     Positioned.fill(
-                      child: ValueListenableBuilder<Duration>(
-                        valueListenable: audio.positionNotifier,
-                        builder: (context, pos, _) {
-                          final progress = _isDraggingScrubber
-                              ? _dragProgress
-                              : (pos.inSeconds / durationSeconds).clamp(0.0, 1.0);
-                          return CustomPaint(
-                            painter: _CircularScrubberPainter(
-                              progress: progress,
-                              activeColor: ambientColor,
-                              trackColor: const Color(0x2EFFFFFF),
-                              strokeWidth: 4.5,
-                            ),
-                          );
-                        },
+                      child: Opacity(
+                        opacity: ringProgress,
+                        child: Transform.scale(
+                          scale: 0.84 + 0.16 * ringProgress,
+                          child: ValueListenableBuilder<Duration>(
+                            valueListenable: audio.positionNotifier,
+                            builder: (context, pos, _) {
+                              final progress = _isDraggingScrubber
+                                  ? _dragProgress
+                                  : (pos.inSeconds / durationSeconds)
+                                      .clamp(0.0, 1.0);
+                              return CustomPaint(
+                                painter: _CircularScrubberPainter(
+                                  progress: progress,
+                                  activeColor: ambientColor,
+                                  trackColor: const Color(0x22FFFFFF),
+                                  strokeWidth: 4.0,
+                                ),
+                              );
+                            },
+                          ),
+                        ),
                       ),
                     ),
 
-                    // Inner Artwork (Disque de photo d'album cliquable pour Play/Pause)
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: Container(
-                        width: artworkInnerSize,
-                        height: artworkInnerSize,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          boxShadow: [
-                            BoxShadow(
-                              color: ambientColor.withValues(alpha: 0.4),
-                              blurRadius: 32,
-                              spreadRadius: 2,
-                              offset: const Offset(0, 8),
+                    // Acte 1 : Cercle néon d'accentuation
+                    if (ringProgress > 0.01)
+                      Opacity(
+                        opacity: ringProgress,
+                        child: Transform.scale(
+                          scale: 0.84 + 0.16 * ringProgress,
+                          child: Container(
+                            width: artworkInnerSize,
+                            height: artworkInnerSize,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: ambientColor.withValues(alpha: 0.72),
+                                width: 1.5,
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: ambientColor.withValues(alpha: 0.65),
+                                  blurRadius: 18,
+                                  spreadRadius: 1.5,
+                                ),
+                                BoxShadow(
+                                  color: ambientColor.withValues(alpha: 0.34),
+                                  blurRadius: 58,
+                                  spreadRadius: 8,
+                                ),
+                              ],
                             ),
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.8),
-                              blurRadius: 18,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
+                          ),
                         ),
-                        child: ClipOval(
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              AppNetworkImage(
-                                imageUrl: track.effectiveCoverUrl,
-                                width: artworkInnerSize,
-                                height: artworkInnerSize,
-                              ),
-                              // Subtle gloss overlay
-                              Container(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: [
-                                      Colors.white.withValues(alpha: 0.15),
-                                      Colors.transparent,
-                                      Colors.black.withValues(alpha: 0.3),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              // Indicateur discret Play/Pause sur le disque de photo
-                              AnimatedOpacity(
-                                opacity: isPlaying ? 0.0 : 1.0,
-                                duration: const Duration(milliseconds: 200),
-                                child: Container(
-                                  color: Colors.black.withValues(alpha: 0.35),
-                                  child: Center(
-                                    child: Container(
-                                      padding: const EdgeInsets.all(14),
-                                      decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: Colors.black.withValues(alpha: 0.5),
-                                        border: Border.all(
-                                          color: Colors.white.withValues(alpha: 0.35),
-                                          width: 1.5,
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(alpha: 0.5),
-                                            blurRadius: 16,
-                                          ),
-                                        ],
-                                      ),
-                                      child: const Icon(
-                                        LucideIcons.play,
-                                        color: Colors.white,
-                                        size: 28,
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                      ),
+
+                    // Disque de pochette (ancré ici à l'état ouvert, reparenté en vol pendant flightT > 0)
+                    SizedBox(
+                      key: _fullArtworkKey,
+                      width: artworkInnerSize,
+                      height: artworkInnerSize,
+                      child: artworkInFlight
+                          ? null
+                          : _buildSharedArtwork(
+                              effectiveCover,
+                              width: artworkInnerSize,
+                              height: artworkInnerSize,
+                              borderRadius:
+                                  BorderRadius.circular(artworkRadius),
+                              glossOpacity: 1.0,
+                            ),
+                    ),
+
+                    // Acte 2 : Cadran central circulaire en glace translucide
+                    Opacity(
+                      opacity: dialProgress,
+                      child: Transform.scale(
+                        scale: 0.86 + 0.14 * dialProgress,
+                        child: SizedBox(
+                          width: 172,
+                          height: 172,
+                          child: GlassSurface(
+                            borderRadius: 86,
+                            blurSigma: 16,
+                            color: const Color(0x2E050507),
+                            borderColor: const Color(0x4DFFFFFF),
+                            borderWidth: 1.0,
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x99000000),
+                                blurRadius: 24,
+                                offset: Offset(0, 8),
+                                blurStyle: BlurStyle.outer,
                               ),
                             ],
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                IconButton(
+                                  onPressed: () => audio.toggleShuffle(),
+                                  tooltip: 'Lecture aléatoire',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 32,
+                                    minHeight: 32,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: isShuffle
+                                        ? const Color(0x2EFFFFFF)
+                                        : Colors.transparent,
+                                    side: isShuffle
+                                        ? const BorderSide(
+                                            color: Color(0x52FFFFFF),
+                                            width: 0.8,
+                                          )
+                                        : BorderSide.none,
+                                  ),
+                                  icon: Icon(
+                                    LucideIcons.shuffle,
+                                    size: 15,
+                                    color: isShuffle
+                                        ? AppTheme.textPrimary
+                                        : AppTheme.textSilver,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    IconButton(
+                                      onPressed: () => audio.playPrevious(),
+                                      tooltip: 'Morceau précédent',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 36,
+                                        minHeight: 36,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      icon: const Icon(
+                                        LucideIcons.skip_back,
+                                        size: 19,
+                                        color: AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    GestureDetector(
+                                      onTap: () => audio.togglePlayPause(),
+                                      child: Container(
+                                        width: 56,
+                                        height: 56,
+                                        decoration: const BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: AppTheme.accentPure,
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: Color(0x47FFFFFF),
+                                              blurRadius: 16,
+                                            ),
+                                          ],
+                                        ),
+                                        child: Center(
+                                          child: Icon(
+                                            isPlaying
+                                                ? LucideIcons.pause
+                                                : LucideIcons.play,
+                                            size: 24,
+                                            color: AppTheme.inkInverse,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    IconButton(
+                                      onPressed: () => audio.playNext(),
+                                      tooltip: 'Morceau suivant',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 36,
+                                        minHeight: 36,
+                                      ),
+                                      padding: EdgeInsets.zero,
+                                      icon: const Icon(
+                                        LucideIcons.skip_forward,
+                                        size: 19,
+                                        color: AppTheme.textPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                IconButton(
+                                  onPressed: () => audio.toggleRepeat(),
+                                  tooltip: 'Mode répétition',
+                                  visualDensity: VisualDensity.compact,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 32,
+                                    minHeight: 32,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: repeatMode != 'off'
+                                        ? const Color(0x2EFFFFFF)
+                                        : Colors.transparent,
+                                    side: repeatMode != 'off'
+                                        ? const BorderSide(
+                                            color: Color(0x52FFFFFF),
+                                            width: 0.8,
+                                          )
+                                        : BorderSide.none,
+                                  ),
+                                  icon: Icon(
+                                    repeatMode == 'one'
+                                        ? LucideIcons.repeat_1
+                                        : LucideIcons.repeat,
+                                    size: 15,
+                                    color: repeatMode != 'off'
+                                        ? AppTheme.textPrimary
+                                        : AppTheme.textSilver,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -881,45 +1422,51 @@ class _FullScreenPlayerState extends State<FullScreenPlayer> {
 
             const SizedBox(height: 22),
 
-            // 3. Track Title & Artist Name (Left-Aligned with Badges)
-            SizedBox(
-              width: availableWidth,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.left,
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w900,
-                      color: Colors.white,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.start,
+            // 3. Titre & Artiste (Acte 2)
+            Opacity(
+              opacity: chromeProgress,
+              child: Transform.translate(
+                offset: Offset(0, (1.0 - chromeProgress) * 14),
+                child: SizedBox(
+                  width: availableWidth,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      TrackBadgesRow(track: track),
-                      Flexible(
-                        child: Text(
-                          track.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.left,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.textSecondary,
-                          ),
+                      Text(
+                        track.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.left,
+                        style: const TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          color: Colors.white,
+                          letterSpacing: -0.5,
                         ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.start,
+                        children: [
+                          TrackBadgesRow(track: track),
+                          Flexible(
+                            child: Text(
+                              track.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.left,
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
           ],
@@ -1007,7 +1554,7 @@ class _CircularScrubberPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _CircularScrubberPainter oldDelegate) {
     return oldDelegate.progress != progress ||
-           oldDelegate.activeColor != activeColor ||
-           oldDelegate.trackColor != trackColor;
+        oldDelegate.activeColor != activeColor ||
+        oldDelegate.trackColor != trackColor;
   }
 }

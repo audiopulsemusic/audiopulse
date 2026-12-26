@@ -38,15 +38,12 @@ class _SettingsViewState extends State<SettingsView> {
             tagLabel: 'CONFIGURATION & SYSTÈME',
             title: 'Paramètres & Stockage',
             subtitle: 'Personnalisez la lecture, le téléchargement automatique et le cache.',
-            accentColor: AppTheme.primaryPink,
-            secondaryColor: const Color(0xFFF43F5E),
-            tagTextColor: const Color(0xFFF472B6),
             trailing: Text(
               'v${AppUpdateService.currentVersion}',
               style: const TextStyle(
                 fontSize: 10,
-                color: AppTheme.textSecondary,
-                fontWeight: FontWeight.bold,
+                color: AppTheme.textSilver,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
@@ -60,7 +57,6 @@ class _SettingsViewState extends State<SettingsView> {
             children: [
               _buildSettingTile(
                 icon: LucideIcons.fast_forward,
-                iconColor: AppTheme.accentPurple,
                 title: 'Lecture automatique de la suite',
                 subtitle: 'Enchaîne automatiquement avec le morceau suivant à la fin du titre.',
                 value: autoPlayNext,
@@ -78,7 +74,6 @@ class _SettingsViewState extends State<SettingsView> {
             children: [
               _buildSettingTile(
                 icon: LucideIcons.download,
-                iconColor: AppTheme.primaryPink,
                 title: 'Téléchargement automatique',
                 subtitle: 'Télécharge automatiquement en local chaque morceau écouté pour le mode hors-ligne.',
                 value: autoDownload,
@@ -89,7 +84,7 @@ class _SettingsViewState extends State<SettingsView> {
 
           const SizedBox(height: 24),
 
-          // Section 3: Données & Réinitialisation
+          // Section 3: Données & Réinitialisation (Rouge carmin mat maîtrisé)
           _buildSectionTitle('STOCKAGE & DONNÉES'),
           const SizedBox(height: 10),
           _buildSettingsCard(
@@ -99,15 +94,19 @@ class _SettingsViewState extends State<SettingsView> {
                 child: Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.all(9),
                       decoration: BoxDecoration(
-                        color: const Color(0x1AEF4444),
-                        borderRadius: BorderRadius.circular(10),
+                        color: AppTheme.accentDestructiveBg,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: AppTheme.accentDestructiveBorder,
+                          width: 0.7,
+                        ),
                       ),
                       child: const Icon(
                         LucideIcons.trash,
-                        color: AppTheme.accentRed,
-                        size: 20,
+                        color: AppTheme.accentDestructiveSoft,
+                        size: 19,
                       ),
                     ),
                     const SizedBox(width: 14),
@@ -134,18 +133,10 @@ class _SettingsViewState extends State<SettingsView> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     ElevatedButton(
                       onPressed: () => _showClearDataDialog(context),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0x22EF4444),
-                        foregroundColor: AppTheme.accentRed,
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: const BorderSide(color: Color(0x44EF4444)),
-                        ),
-                      ),
+                      style: AppTheme.destructiveButtonStyle(borderRadius: 11),
                       child: const Text(
                         'Vider',
                         style: TextStyle(
@@ -169,23 +160,12 @@ class _SettingsViewState extends State<SettingsView> {
             children: [
               InkWell(
                 onTap: () => context.read<AudioProvider>().setActiveView('share'),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(20),
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0x22A855F7),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          LucideIcons.qr_code,
-                          color: Color(0xFFC084FC),
-                          size: 20,
-                        ),
-                      ),
+                      _buildIconBadge(LucideIcons.qr_code),
                       const SizedBox(width: 14),
                       const Expanded(
                         child: Column(
@@ -210,7 +190,7 @@ class _SettingsViewState extends State<SettingsView> {
                           ],
                         ),
                       ),
-                      const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
+                      const Icon(LucideIcons.chevron_right, size: 18, color: AppTheme.textMuted),
                     ],
                   ),
                 ),
@@ -232,18 +212,7 @@ class _SettingsViewState extends State<SettingsView> {
                   padding: const EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0x2210B981),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          LucideIcons.shield_check,
-                          color: AppTheme.accentEmerald,
-                          size: 20,
-                        ),
-                      ),
+                      _buildIconBadge(LucideIcons.shield_check),
                       const SizedBox(width: 14),
                       const Expanded(
                         child: Column(
@@ -268,12 +237,12 @@ class _SettingsViewState extends State<SettingsView> {
                           ],
                         ),
                       ),
-                      const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
+                      const Icon(LucideIcons.chevron_right, size: 18, color: AppTheme.textMuted),
                     ],
                   ),
                 ),
               ),
-              const Divider(color: Color(0x14FFFFFF), height: 1),
+              const Divider(color: AppTheme.borderSubtle, height: 1),
               InkWell(
                 onTap: () => showLicensePage(
                   context: context,
@@ -284,18 +253,7 @@ class _SettingsViewState extends State<SettingsView> {
                   padding: const EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0x223B82F6),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          LucideIcons.file_text,
-                          color: AppTheme.accentBlue,
-                          size: 20,
-                        ),
-                      ),
+                      _buildIconBadge(LucideIcons.file_text),
                       const SizedBox(width: 14),
                       const Expanded(
                         child: Column(
@@ -320,12 +278,12 @@ class _SettingsViewState extends State<SettingsView> {
                           ],
                         ),
                       ),
-                      const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
+                      const Icon(LucideIcons.chevron_right, size: 18, color: AppTheme.textMuted),
                     ],
                   ),
                 ),
               ),
-              const Divider(color: Color(0x14FFFFFF), height: 1),
+              const Divider(color: AppTheme.borderSubtle, height: 1),
               InkWell(
                 onTap: _isCheckingUpdate ? null : () => _checkUpdateManually(context),
                 borderRadius: const BorderRadius.vertical(bottom: Radius.circular(20)),
@@ -333,18 +291,7 @@ class _SettingsViewState extends State<SettingsView> {
                   padding: const EdgeInsets.all(16),
                   child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: const Color(0x2210B981),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(
-                          LucideIcons.refresh_cw,
-                          color: Color(0xFF34D399),
-                          size: 20,
-                        ),
-                      ),
+                      _buildIconBadge(LucideIcons.refresh_cw),
                       const SizedBox(width: 14),
                       const Expanded(
                         child: Column(
@@ -375,11 +322,11 @@ class _SettingsViewState extends State<SettingsView> {
                           height: 16,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Color(0xFF34D399),
+                            color: AppTheme.accentPure,
                           ),
                         )
                       else
-                        const Icon(LucideIcons.chevron_right, size: 18, color: Colors.white38),
+                        const Icon(LucideIcons.chevron_right, size: 18, color: AppTheme.textMuted),
                     ],
                   ),
                 ),
@@ -456,7 +403,7 @@ class _SettingsViewState extends State<SettingsView> {
                 children: [
                   const Row(
                     children: [
-                      Icon(LucideIcons.shield_check, color: AppTheme.accentEmerald, size: 22),
+                      Icon(LucideIcons.shield_check, color: AppTheme.textPrimary, size: 22),
                       SizedBox(width: 10),
                       Text(
                         'Politique de Confidentialité',
@@ -557,7 +504,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         title: const Row(
           children: [
-            Icon(LucideIcons.trash, color: AppTheme.accentRed, size: 20),
+            Icon(LucideIcons.trash, color: AppTheme.accentDestructiveSoft, size: 20),
             SizedBox(width: 10),
             Text(
               'Vider les données ?',
@@ -585,11 +532,12 @@ class _SettingsViewState extends State<SettingsView> {
                 );
               }
             },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppTheme.accentRed,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            style: AppTheme.destructiveButtonStyle(
+              borderRadius: 12,
+              solid: true,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
             ),
-            child: const Text('Vider', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+            child: const Text('Vider', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
           ),
         ],
       ),
@@ -611,19 +559,27 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
+  Widget _buildIconBadge(IconData icon) {
+    return Container(
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: const Color(0x14FFFFFF),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: AppTheme.borderLight, width: 0.7),
+      ),
+      child: Icon(
+        icon,
+        color: AppTheme.textSilver,
+        size: 19,
+      ),
+    );
+  }
+
   Widget _buildSettingsCard({required List<Widget> children}) {
     return Container(
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceElevated,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppTheme.borderLight),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x33000000),
-            blurRadius: 12,
-            offset: Offset(0, 4),
-          ),
-        ],
+      decoration: AppTheme.blackCardDecoration(
+        borderRadius: 20,
+        elevated: true,
       ),
       child: Column(
         children: children,
@@ -633,7 +589,6 @@ class _SettingsViewState extends State<SettingsView> {
 
   Widget _buildSettingTile({
     required IconData icon,
-    required Color iconColor,
     required String title,
     required String subtitle,
     required bool value,
@@ -644,18 +599,7 @@ class _SettingsViewState extends State<SettingsView> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: iconColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(
-              icon,
-              color: iconColor,
-              size: 20,
-            ),
-          ),
+          _buildIconBadge(icon),
           const SizedBox(width: 14),
           Expanded(
             child: Column(
@@ -684,10 +628,10 @@ class _SettingsViewState extends State<SettingsView> {
           const SizedBox(width: 12),
           Switch.adaptive(
             value: value,
-            activeTrackColor: AppTheme.primaryPink,
-            activeThumbColor: Colors.white,
-            inactiveThumbColor: Colors.white70,
-            inactiveTrackColor: Colors.white12,
+            activeTrackColor: AppTheme.accentPure,
+            activeThumbColor: AppTheme.inkInverse,
+            inactiveThumbColor: AppTheme.textSecondary,
+            inactiveTrackColor: const Color(0x1FFFFFFF),
             onChanged: onChanged,
           ),
         ],

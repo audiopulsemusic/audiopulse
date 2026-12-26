@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../../network/cancel_token.dart';
 import '../../network/network_exception.dart';
 import '../../network/network_guard.dart';
 import '../../network/url_security_policy.dart';
@@ -56,13 +57,16 @@ class YtInnertubeClient {
     List<YtClientProfile>? profiles,
     bool verifyStreamReachability = true,
     Duration timeout = const Duration(seconds: 10),
+    CancelToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     final cleanId = videoId.trim();
     if (!_videoIdRegex.hasMatch(cleanId)) {
       throw ArgumentError.value(videoId, 'videoId', 'Identifiant vidéo YouTube invalide.');
     }
 
     await healthTracker.hydrate();
+    cancelToken?.throwIfCancelled();
 
     final candidates = healthTracker.rankProfiles(
       profiles ?? YtClientProfiles.defaultPlayerProfiles,
@@ -71,17 +75,24 @@ class YtInnertubeClient {
     Object? lastError;
 
     for (final profile in candidates) {
+      cancelToken?.throwIfCancelled();
       for (var attempt = 0; attempt < 2; attempt++) {
+        cancelToken?.throwIfCancelled();
         final hadCachedVisitor =
             profile.requiresVisitorData && _getFreshCachedVisitor(profile.id) != null;
         try {
           // Chaque profil possède son propre visitorData isolé : injecter un
           // visitorData WEB dans VISIONOS provoque des HTTP 400 FAILED_PRECONDITION.
+          // Plafond court (4 s) pour éviter qu'un réseau lent bloque toute la liste
+          // avant d'atteindre les profils directs sans visitorData (ex. android_sdkless).
           final visitorData = profile.requiresVisitorData
               ? await _resolveVisitorData(
                   profile,
-                  timeout: timeout,
+                  timeout: timeout < const Duration(seconds: 4)
+                      ? timeout
+                      : const Duration(seconds: 4),
                   forceRefresh: attempt > 0,
+                  cancelToken: cancelToken,
                 )
               : null;
 
@@ -90,6 +101,7 @@ class YtInnertubeClient {
             videoId: cleanId,
             visitorData: visitorData,
             timeout: timeout,
+            cancelToken: cancelToken,
           );
 
           if (parsed.manifest.isEmpty) {
@@ -117,6 +129,7 @@ class YtInnertubeClient {
                 totalBytes: probeStream.totalBytes,
                 userAgent: profile.userAgent,
                 timeout: const Duration(seconds: 6),
+                cancelToken: cancelToken,
               );
               if (!reachable) {
                 healthTracker.recordFailure(profile.id);
@@ -128,6 +141,8 @@ class YtInnertubeClient {
 
           healthTracker.recordSuccess(profile.id);
           return parsed.manifest;
+        } on RequestCancelledException {
+          rethrow;
         } catch (e) {
           if (attempt == 0 &&
               hadCachedVisitor &&
@@ -244,6 +259,7 @@ class YtInnertubeClient {
     String query, {
     int limit = 20,
     Duration timeout = const Duration(seconds: 6),
+    CancelToken? cancelToken,
   }) async {
     final cleanQuery = query.trim();
     if (cleanQuery.isEmpty || limit <= 0) return const [];
@@ -255,6 +271,7 @@ class YtInnertubeClient {
         'params': YtSearchFilter.video,
       },
       timeout: timeout,
+      cancelToken: cancelToken,
     );
     return YtJsonParsers.parseSearchVideos(json, limit: limit);
   }
@@ -406,6 +423,7 @@ class YtInnertubeClient {
     required String videoId,
     required String? visitorData,
     required Duration timeout,
+    CancelToken? cancelToken,
   }) async {
     final payload = <String, dynamic>{
       'context': profile.buildContext(visitorData: visitorData),
@@ -419,6 +437,7 @@ class YtInnertubeClient {
       headers: profile.buildHeaders(visitorData: visitorData),
       body: payload,
       timeout: timeout,
+      cancelToken: cancelToken,
     );
     _captureVisitorData(profile.id, json);
 
@@ -443,6 +462,7 @@ class YtInnertubeClient {
     String endpoint, {
     required Map<String, dynamic> body,
     required Duration timeout,
+    CancelToken? cancelToken,
   }) async {
     const web = YtClientProfiles.web;
     final webVisitor = _getFreshCachedVisitor(web.id);
@@ -455,6 +475,7 @@ class YtInnertubeClient {
         ...body,
       },
       timeout: timeout,
+      cancelToken: cancelToken,
     );
     _captureVisitorData(web.id, json);
     return json;
@@ -465,15 +486,21 @@ class YtInnertubeClient {
     required Map<String, String> headers,
     required Map<String, dynamic> body,
     required Duration timeout,
+    CancelToken? cancelToken,
   }) async {
     if (!UrlSecurityPolicy.isSafePublicHttpsUri(uri)) {
       throw const SecurityValidationException('Endpoint InnerTube non sécurisé.');
     }
+    cancelToken?.throwIfCancelled();
 
     try {
-      final request = http.Request('POST', uri)
-        ..headers.addAll(headers)
-        ..body = jsonEncode(body);
+      final http.BaseRequest request = cancelToken != null
+          ? (http.AbortableRequest('POST', uri, abortTrigger: cancelToken.trigger)
+            ..headers.addAll(headers)
+            ..body = jsonEncode(body))
+          : (http.Request('POST', uri)
+            ..headers.addAll(headers)
+            ..body = jsonEncode(body));
 
       final streamed = await _httpClient.send(request).timeout(timeout);
       NetworkGuard.ensureSuccess(streamed);
@@ -481,12 +508,13 @@ class YtInnertubeClient {
         streamed,
         maxBytes: maxJsonBytes,
       ).timeout(timeout);
+      cancelToken?.throwIfCancelled();
 
-      final decoded = jsonDecode(utf8.decode(bytes));
-      if (decoded is! Map<String, dynamic>) {
-        throw const InvalidResponseException('Objet JSON InnerTube attendu.');
-      }
-      return decoded;
+      return await NetworkGuard.decodeJsonMapBytes(bytes);
+    } on RequestCancelledException {
+      rethrow;
+    } on http.RequestAbortedException {
+      throw const RequestCancelledException();
     } on TimeoutException {
       throw const NetworkTimeoutException();
     } on NetworkException {
@@ -505,26 +533,45 @@ class YtInnertubeClient {
     required int totalBytes,
     required String userAgent,
     required Duration timeout,
+    CancelToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     try {
       final probeEnd = totalBytes > 1100000
           ? math.min(totalBytes - 1, 1310719)
           : (totalBytes > 0 ? totalBytes - 1 : 0);
-      final req = http.Request('GET', streamUri)
-        ..followRedirects = true
-        ..headers['Range'] = 'bytes=0-$probeEnd'
-        ..headers['User-Agent'] = userAgent
-        ..headers['Accept'] = '*/*';
+      final http.BaseRequest req = cancelToken != null
+          ? (http.AbortableRequest('GET', streamUri, abortTrigger: cancelToken.trigger)
+            ..followRedirects = true
+            ..headers['Range'] = 'bytes=0-$probeEnd'
+            ..headers['User-Agent'] = userAgent
+            ..headers['Accept'] = '*/*')
+          : (http.Request('GET', streamUri)
+            ..followRedirects = true
+            ..headers['Range'] = 'bytes=0-$probeEnd'
+            ..headers['User-Agent'] = userAgent
+            ..headers['Accept'] = '*/*');
 
       final res = await _httpClient.send(req).timeout(timeout);
-      final ok = res.statusCode == 200 || res.statusCode == 206;
+      final status = res.statusCode;
       // Ferme immédiatement le flux après réception des en-têtes pour ne pas
       // télécharger inutilement 1.25 Mo lors de la sonde.
       final sub = res.stream.listen((_) {}, onError: (_) {});
       await sub.cancel().catchError((_) {});
-      return ok;
+      // Ne disqualifie le profil que sur un refus explicite du CDN (401/403/404/410).
+      if (status == 200 || status == 206) return true;
+      if (status == 401 || status == 403 || status == 404 || status == 410) {
+        return false;
+      }
+      return true;
+    } on RequestCancelledException {
+      rethrow;
+    } on http.RequestAbortedException {
+      throw const RequestCancelledException();
     } catch (_) {
-      return false;
+      // Sur faible connexion (timeout / handshake lent), on ne jette pas une URL
+      // valide : on la livre directement au lecteur pour démarrer le buffer audio.
+      return true;
     }
   }
 
@@ -552,7 +599,9 @@ class YtInnertubeClient {
     YtClientProfile profile, {
     required Duration timeout,
     bool forceRefresh = false,
+    CancelToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     if (!forceRefresh) {
       final cached = _getFreshCachedVisitor(profile.id);
       if (cached != null) return cached;
@@ -570,6 +619,7 @@ class YtInnertubeClient {
         headers: profile.buildHeaders(),
         body: {'context': profile.buildContext()},
         timeout: timeout,
+        cancelToken: cancelToken,
       );
       final extracted = YtJsonParsers.extractVisitorDataFromResponse(guideJson);
       if (extracted != null && extracted.isNotEmpty) {
@@ -579,14 +629,23 @@ class YtInnertubeClient {
         );
         return extracted;
       }
+    } on RequestCancelledException {
+      rethrow;
     } catch (_) {}
 
+    cancelToken?.throwIfCancelled();
     // 2. Fallback sur `/sw.js_data` avec le User-Agent propre au profil
     try {
-      final req = http.Request(
-        'GET',
-        Uri.parse('https://www.youtube.com/sw.js_data'),
-      )..headers['User-Agent'] = profile.userAgent;
+      final http.BaseRequest req = cancelToken != null
+          ? (http.AbortableRequest(
+              'GET',
+              Uri.parse('https://www.youtube.com/sw.js_data'),
+              abortTrigger: cancelToken.trigger,
+            )..headers['User-Agent'] = profile.userAgent)
+          : (http.Request(
+              'GET',
+              Uri.parse('https://www.youtube.com/sw.js_data'),
+            )..headers['User-Agent'] = profile.userAgent);
       final res = await _httpClient.send(req).timeout(timeout);
       if (res.statusCode == 200) {
         final bytes =
@@ -607,6 +666,8 @@ class YtInnertubeClient {
       } else {
         await res.stream.drain<void>().catchError((_) {});
       }
+    } on http.RequestAbortedException {
+      throw const RequestCancelledException();
     } catch (_) {}
 
     return _visitorDataByProfile[profile.id]?.token;

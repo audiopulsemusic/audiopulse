@@ -21,15 +21,33 @@ class QueueImportView extends StatelessWidget {
       }
     } catch (_) {
       if (!context.mounted) return;
-      AppTheme.showToast(context, 'Impossible d\'exporter la bibliothèque en CSV.');
+      AppTheme.showToast(
+        context,
+        'Impossible d\'exporter la bibliothèque en CSV.',
+      );
     }
+  }
+
+  Widget _buildIconMedallion(IconData icon) {
+    return Container(
+      width: 64,
+      height: 64,
+      decoration: BoxDecoration(
+        color: const Color(0x14FFFFFF),
+        shape: BoxShape.circle,
+        border: Border.all(color: AppTheme.borderMedium, width: 0.9),
+      ),
+      child: Icon(icon, size: 28, color: AppTheme.textPrimary),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final isApple = !kIsWeb && (Platform.isIOS || Platform.isMacOS);
-    final hasTrack = context.select<AudioProvider, bool>((a) => a.currentTrack != null);
-    final tracksCount = context.select<AudioProvider, int>((a) => a.allTracks.length);
+    final hasTrack =
+        context.select<AudioProvider, bool>((a) => a.currentTrack != null);
+    final tracksCount =
+        context.select<AudioProvider, int>((a) => a.allTracks.length);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
@@ -42,20 +60,22 @@ class QueueImportView extends StatelessWidget {
               children: [
                 ViewHeroBanner(
                   margin: const EdgeInsets.only(top: 14, bottom: 20),
-                  tagIcon: isApple ? LucideIcons.wand : LucideIcons.file_spreadsheet,
-                  tagLabel: isApple ? 'APPLE MUSIC & CSV' : 'SAUVEGARDE CSV ULTRA-LÉGÈRE',
+                  tagIcon:
+                      isApple ? LucideIcons.wand : LucideIcons.file_spreadsheet,
+                  tagLabel: isApple
+                      ? 'APPLE MUSIC & CSV'
+                      : 'SAUVEGARDE CSV ULTRA-LÉGÈRE',
                   title: isApple ? 'Import & Export' : 'Import & Export CSV',
                   subtitle: isApple
                       ? 'Synchronisez Apple Music ou importez/exportez votre bibliothèque en fichier CSV.'
                       : 'Importez ou sauvegardez votre bibliothèque complète en un seul fichier CSV léger.',
-                  accentColor: isApple ? AppTheme.primaryPink : AppTheme.accentEmerald,
-                  secondaryColor: isApple ? AppTheme.accentPurple : AppTheme.accentCyan,
                   trailing: Text(
                     '$tracksCount ${tracksCount > 1 ? "titres" : "titre"}',
                     style: const TextStyle(
                       fontSize: 10,
-                      color: AppTheme.textSecondary,
-                      fontWeight: FontWeight.bold,
+                      color: AppTheme.textSilver,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
@@ -63,25 +83,21 @@ class QueueImportView extends StatelessWidget {
                 if (isApple) ...[
                   Container(
                     padding: const EdgeInsets.all(22),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceElevated,
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(color: const Color(0x1FFFFFFF)),
+                    decoration: AppTheme.blackCardDecoration(
+                      borderRadius: 24,
+                      elevated: true,
                     ),
                     child: Column(
                       children: [
-                        const Icon(
-                          LucideIcons.eighth_notes,
-                          size: 44,
-                          color: AppTheme.primaryPink,
-                        ),
-                        const SizedBox(height: 14),
+                        _buildIconMedallion(LucideIcons.eighth_notes),
+                        const SizedBox(height: 16),
                         const Text(
                           'Bibliothèque Apple Music',
                           style: TextStyle(
                             fontSize: 18,
                             fontWeight: FontWeight.bold,
                             color: Colors.white,
+                            letterSpacing: -0.3,
                           ),
                         ),
                         const SizedBox(height: 8),
@@ -104,14 +120,9 @@ class QueueImportView extends StatelessWidget {
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppTheme.primaryPink,
-                            foregroundColor: Colors.white,
+                          style: AppTheme.primaryCtaStyle(
+                            borderRadius: 16,
                             minimumSize: const Size(double.infinity, 50),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            elevation: 0,
                           ),
                         ),
                       ],
@@ -123,25 +134,21 @@ class QueueImportView extends StatelessWidget {
                 // Carte Export / Restauration CSV (Android, iOS & macOS)
                 Container(
                   padding: const EdgeInsets.all(22),
-                  decoration: BoxDecoration(
-                    color: AppTheme.surfaceElevated,
-                    borderRadius: BorderRadius.circular(24),
-                    border: Border.all(color: const Color(0x1FFFFFFF)),
+                  decoration: AppTheme.blackCardDecoration(
+                    borderRadius: 24,
+                    elevated: true,
                   ),
                   child: Column(
                     children: [
-                      const Icon(
-                        LucideIcons.file_spreadsheet,
-                        size: 42,
-                        color: AppTheme.accentEmerald,
-                      ),
-                      const SizedBox(height: 14),
+                      _buildIconMedallion(LucideIcons.file_spreadsheet),
+                      const SizedBox(height: 16),
                       const Text(
                         'Bibliothèque en fichier CSV',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
                           color: Colors.white,
+                          letterSpacing: -0.3,
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -164,19 +171,15 @@ class QueueImportView extends StatelessWidget {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppTheme.accentEmerald,
-                          foregroundColor: Colors.black,
+                        style: AppTheme.primaryCtaStyle(
+                          borderRadius: 16,
                           minimumSize: const Size(double.infinity, 50),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          elevation: 0,
                         ),
                       ),
                       const SizedBox(height: 10),
                       OutlinedButton.icon(
-                        onPressed: tracksCount > 0 ? () => _exportCsv(context) : null,
+                        onPressed:
+                            tracksCount > 0 ? () => _exportCsv(context) : null,
                         icon: const Icon(LucideIcons.download, size: 17),
                         label: const Text(
                           'Exporter ma bibliothèque (CSV)',
@@ -185,21 +188,21 @@ class QueueImportView extends StatelessWidget {
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          disabledForegroundColor: AppTheme.textMuted,
-                          side: const BorderSide(color: AppTheme.borderMedium),
+                        style: AppTheme.glassOutlinedStyle(
+                          borderRadius: 16,
                           minimumSize: const Size(double.infinity, 48),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
 
-                SizedBox(height: AppTheme.bottomDockClearance(context, hasTrack: hasTrack)),
+                SizedBox(
+                  height: AppTheme.bottomDockClearance(
+                    context,
+                    hasTrack: hasTrack,
+                  ),
+                ),
               ],
             ),
           ),

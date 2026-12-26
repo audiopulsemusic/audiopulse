@@ -134,13 +134,14 @@ class ArtistGroupHeader extends StatelessWidget {
         width: 36,
         height: 36,
         decoration: BoxDecoration(
-          color: AppTheme.primaryPink.withValues(alpha: 0.15),
+          color: const Color(0x16FFFFFF),
           shape: BoxShape.circle,
+          border: Border.all(color: AppTheme.borderLight, width: 0.8),
         ),
         child: const Icon(
           LucideIcons.user,
           size: 16,
-          color: AppTheme.primaryPink,
+          color: AppTheme.textSilver,
         ),
       );
     }
@@ -272,7 +273,7 @@ class ArtistDiscographySection extends StatelessWidget {
         children: [
           _buildSubheader(
             icon: LucideIcons.disc,
-            iconColor: AppTheme.accentPurple,
+            iconColor: AppTheme.textSilver,
             title: 'ALBUM ASSOCIÉ',
           ),
           _buildHorizontalCarousel(context, [autoExpandAlbum!]),
@@ -288,7 +289,7 @@ class ArtistDiscographySection extends StatelessWidget {
         children: [
           _buildSubheader(
             icon: LucideIcons.list_music,
-            iconColor: AppTheme.primaryPink,
+            iconColor: AppTheme.textSilver,
             title: 'PLAYLIST ASSOCIÉE',
           ),
           _buildHorizontalCarousel(context, [autoExpandPlaylist!]),

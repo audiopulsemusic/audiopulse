@@ -44,20 +44,36 @@ class TrackTile extends StatelessWidget {
         : baseTrack.copyWith(bitrate: measuredBitrate);
 
     final isCurrent = currentTrack != null;
+    final activeAccent = context.select<AudioProvider, Color?>(
+      (a) => a.currentTrack?.id == track.id ? a.currentTrackAccentColor : null,
+    );
+    final effectiveAccent = isCurrent
+        ? AppTheme.toMatteMineralColor(
+            activeAccent ?? AppTheme.parseHexColor(effectiveTrack.ambientColor),
+          )
+        : null;
     final isDownloaded = (localTrack?.isDownloaded ?? effectiveTrack.isDownloaded) &&
         (localTrack?.localFilePath != null || effectiveTrack.localFilePath != null);
     final downloadProg = context.select<AudioProvider, double?>((a) => a.downloadProgress[effectiveTrack.id]);
     final isLoadingThisTrack = context.select<AudioProvider, bool>((a) => a.loadingTrackId == effectiveTrack.id);
-    final ambientColor = AppTheme.parseHexColor(effectiveTrack.ambientColor);
 
     Offset? tapPosition;
 
     return InkWell(
-      onTap: onTap ?? () {
-        if (TrackActionsModal.wasRecentlyDismissed) return;
-        final audio = context.read<AudioProvider>();
-        audio.playTrack(effectiveTrack, playlistContext);
-      },
+      onTap: onTap ??
+          (isCurrent
+              ? () {}
+              : () {
+                  if (TrackActionsModal.wasRecentlyDismissed) return;
+                  final audio = context.read<AudioProvider>();
+                  audio.playTrack(effectiveTrack, playlistContext);
+                }),
+      onDoubleTap: (onTap == null && isCurrent)
+          ? () {
+              if (TrackActionsModal.wasRecentlyDismissed) return;
+              context.read<AudioProvider>().seek(Duration.zero);
+            }
+          : null,
       onTapDown: (details) {
         tapPosition = details.globalPosition;
       },
@@ -70,45 +86,77 @@ class TrackTile extends StatelessWidget {
       onSecondaryTap: () {
         TrackActionsModal.show(context, effectiveTrack, tapPosition: tapPosition);
       },
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: isCurrent ? const Color(0x26EC4899) : AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isCurrent
-                ? AppTheme.primaryPink.withValues(alpha: 0.6)
-                : const Color(0x1AFFFFFF),
+      borderRadius: BorderRadius.circular(18),
+      child: CustomPaint(
+        foregroundPainter: isCurrent && effectiveAccent != null
+            ? _MatteChamferPainter(
+                accentColor: effectiveAccent,
+                borderRadius: 18,
+              )
+            : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: AppTheme.matteRoughGlassDecoration(
+            borderRadius: 18,
+            isActive: isCurrent,
+            accentColor: effectiveAccent,
+            borderColor: isCurrent
+                ? null
+                : const Color(0x1CFFFFFF),
           ),
-        ),
-        child: Row(
-          children: [
-            // Cover Artwork (Clean)
-            AppNetworkImage(
-              imageUrl: effectiveTrack.effectiveCoverUrl,
-              width: 44,
-              height: 44,
-              borderRadius: 10,
-            ),
-            const SizedBox(width: 12),
+          child: Row(
+            children: [
+              // Cover Artwork (Clean)
+              AppNetworkImage(
+                imageUrl: effectiveTrack.effectiveCoverUrl,
+                width: 44,
+                height: 44,
+                borderRadius: 10,
+              ),
+              const SizedBox(width: 12),
 
-            // Track Title & Artist Name
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    effectiveTrack.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: isCurrent ? AppTheme.primaryPink : Colors.white,
-                    ),
+              // Track Title & Artist Name
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (isCurrent) ...[
+                          Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.only(right: 7),
+                            decoration: BoxDecoration(
+                              color: Color.lerp(
+                                effectiveAccent ?? AppTheme.accentPure,
+                                const Color(0xFFE4E4E7),
+                                0.35,
+                              ),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: const Color(0x38000000),
+                                width: 0.6,
+                              ),
+                            ),
+                          ),
+                        ],
+                      Expanded(
+                        child: Text(
+                          effectiveTrack.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
+                            color: AppTheme.textPrimary,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Row(
                     children: [
                       TrackBadgesRow(track: effectiveTrack),
@@ -119,7 +167,9 @@ class TrackTile extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 11,
-                            color: isCurrent ? ambientColor : AppTheme.textSecondary,
+                            color: isCurrent
+                                ? AppTheme.textSilver
+                                : AppTheme.textSecondary,
                           ),
                         ),
                       ),
@@ -135,43 +185,81 @@ class TrackTile extends StatelessWidget {
               trailing!
             else ...[
               if (isLoadingThisTrack)
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8),
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppTheme.primaryPink,
+                const SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: Center(
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppTheme.accentPure,
+                      ),
                     ),
                   ),
                 )
               else if (showDownloadButton)
                 if (downloadProg != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        value: downloadProg > 0 ? downloadProg : null,
-                        strokeWidth: 2.5,
-                        color: AppTheme.accentEmerald,
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Center(
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          value: downloadProg > 0 ? downloadProg : null,
+                          strokeWidth: 2.2,
+                          color: AppTheme.accentPure,
+                          backgroundColor: AppTheme.borderLight,
+                        ),
+                      ),
+                    ),
+                  )
+                else if (isDownloaded)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {},
+                    onDoubleTap: () {},
+                    child: const Tooltip(
+                      message: 'Déjà téléchargé',
+                      child: SizedBox(
+                        width: 36,
+                        height: 36,
+                        child: Center(
+                          child: Icon(
+                            LucideIcons.circle_check,
+                            size: 17,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
                       ),
                     ),
                   )
                 else
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () async {
-                      final audio = context.read<AudioProvider>();
-                      await audio.toggleDownload(effectiveTrack.id, effectiveTrack);
-                    },
-                    tooltip: 'Télécharger en local',
-                    icon: Icon(
-                      isDownloaded ? LucideIcons.circle_check : LucideIcons.download,
-                      size: 17,
-                      color: isDownloaded ? AppTheme.accentEmerald : AppTheme.textMuted,
+                  SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 36,
+                        height: 36,
+                      ),
+                      onPressed: () async {
+                        final audio = context.read<AudioProvider>();
+                        await audio.toggleDownload(
+                          effectiveTrack.id,
+                          effectiveTrack,
+                        );
+                      },
+                      tooltip: 'Télécharger en local',
+                      icon: const Icon(
+                        LucideIcons.download,
+                        size: 17,
+                        color: AppTheme.textMuted,
+                      ),
                     ),
                   ),
               Text(
@@ -180,6 +268,7 @@ class TrackTile extends StatelessWidget {
                   fontSize: 11,
                   color: AppTheme.textMuted,
                   fontFamily: 'monospace',
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
               const SizedBox(width: 4),
@@ -211,6 +300,78 @@ class TrackTile extends StatelessWidget {
           ],
         ),
       ),
+      ),
     );
+  }
+}
+
+/// Peint un micro-chanfrein intérieur sec (arête supérieure poudrée + gorge
+/// inférieure sombre, sans aucun reflet glossy) donnant l'épaisseur tactile
+/// d'une plaque de verre dépoli sablé usinée.
+class _MatteChamferPainter extends CustomPainter {
+  final Color accentColor;
+  final double borderRadius;
+
+  const _MatteChamferPainter({
+    required this.accentColor,
+    required this.borderRadius,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    if (rect.isEmpty) return;
+
+    final innerRRect = RRect.fromRectAndRadius(
+      rect.deflate(1.15),
+      Radius.circular(borderRadius - 1.15),
+    );
+
+    // Arête supérieure sablée mate + assombrissement interne inférieur
+    final chamferPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.85
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          Color.lerp(accentColor, const Color(0xFFD4D4D8), 0.38)!
+              .withValues(alpha: 0.24),
+          const Color(0x00000000),
+          const Color(0x52000000),
+        ],
+        stops: const [0.0, 0.45, 1.0],
+      ).createShader(rect);
+
+    canvas.drawRRect(innerRRect, chamferPaint);
+
+    // Fin reflet satiné de polissage mat sur l'arête supérieure (fondu aux bords,
+    // sans flou GPU ni brillance plastique).
+    final edgeInset = borderRadius * 0.85;
+    if (size.width > edgeInset * 2) {
+      final topEdgeRect = Rect.fromLTWH(edgeInset, 0.9, size.width - edgeInset * 2, 0.75);
+      final satinRimPaint = Paint()
+        ..strokeWidth = 0.75
+        ..strokeCap = StrokeCap.round
+        ..shader = LinearGradient(
+          colors: [
+            const Color(0x00FFFFFF),
+            Color.lerp(accentColor, Colors.white, 0.55)!.withValues(alpha: 0.30),
+            const Color(0x00FFFFFF),
+          ],
+          stops: const [0.0, 0.45, 1.0],
+        ).createShader(topEdgeRect);
+      canvas.drawLine(
+        Offset(edgeInset, 1.15),
+        Offset(size.width - edgeInset, 1.15),
+        satinRimPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MatteChamferPainter oldDelegate) {
+    return oldDelegate.accentColor != accentColor ||
+        oldDelegate.borderRadius != borderRadius;
   }
 }

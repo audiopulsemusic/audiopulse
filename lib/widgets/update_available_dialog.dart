@@ -51,20 +51,21 @@ class UpdateAvailableDialog extends StatelessWidget {
     return AlertDialog(
       backgroundColor: AppTheme.surfaceElevated,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: const BorderSide(color: Color(0x33EC4899)),
+        borderRadius: BorderRadius.circular(22),
+        side: const BorderSide(color: AppTheme.borderLight, width: 0.9),
       ),
       title: Row(
         children: [
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: const Color(0x26EC4899),
+              color: const Color(0x16FFFFFF),
               borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: AppTheme.borderLight, width: 0.7),
             ),
             child: const Icon(
               LucideIcons.sparkles,
-              color: AppTheme.primaryPink,
+              color: AppTheme.textPrimary,
               size: 18,
             ),
           ),
@@ -89,16 +90,17 @@ class UpdateAvailableDialog extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: const Color(0x1A10B981),
+                color: const Color(0x16FFFFFF),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0x4D10B981)),
+                border: Border.all(color: AppTheme.borderMedium, width: 0.8),
               ),
               child: Text(
                 'v${updateInfo.currentVersion}  →  ${updateInfo.tagName}',
                 style: const TextStyle(
                   fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF34D399),
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.textPrimary,
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
             ),
@@ -147,12 +149,9 @@ class UpdateAvailableDialog extends StatelessWidget {
         ),
         ElevatedButton.icon(
           onPressed: () => _openUpdateUrl(context),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppTheme.primaryPink,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
+          style: AppTheme.primaryCtaStyle(
+            borderRadius: 12,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           ),
           icon: const Icon(LucideIcons.download, size: 15),
           label: const Text(

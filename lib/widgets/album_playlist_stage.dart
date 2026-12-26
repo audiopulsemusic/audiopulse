@@ -26,7 +26,7 @@ class AlbumPlaylistStage extends StatelessWidget {
     required this.artist,
     required this.coverUrl,
     this.genre = 'Album',
-    this.ambientColor = AppTheme.primaryPink,
+    this.ambientColor = AppTheme.accentPure,
     this.onClose,
     this.closeLabel = 'Glisser vers le bas pour fermer',
     this.onTrackTap,
@@ -55,7 +55,7 @@ class AlbumPlaylistStage extends StatelessWidget {
     final effectiveColor = ambientColor ??
         (seedTrack != null
             ? AppTheme.parseHexColor(seedTrack.ambientColor)
-            : AppTheme.primaryPink);
+            : AppTheme.accentPure);
     final effectiveTitle = (title != null && title.isNotEmpty)
         ? title
         : (seedTrack != null && seedTrack.album.isNotEmpty
@@ -98,7 +98,11 @@ class AlbumPlaylistStage extends StatelessWidget {
           ),
         );
       },
-    );
+    ).whenComplete(() {
+      if (localTracks == null) {
+        audio.cancelAlbumLoad();
+      }
+    });
   }
 
   @override
@@ -195,17 +199,20 @@ class AlbumPlaylistStage extends StatelessWidget {
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(
-                                    color: ambientColor.withValues(alpha: 0.2),
+                                    color: const Color(0x16FFFFFF),
                                     borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: ambientColor.withValues(alpha: 0.4)),
+                                    border: Border.all(
+                                      color: AppTheme.borderMedium,
+                                      width: 0.7,
+                                    ),
                                   ),
                                   child: Text(
                                     isPlaylist ? 'PLAYLIST' : 'ALBUM',
                                     style: const TextStyle(
                                       fontSize: 9,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.white,
-                                      letterSpacing: 1.1,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTheme.textSilver,
+                                      letterSpacing: 1.2,
                                     ),
                                   ),
                                 ),
@@ -268,13 +275,11 @@ class AlbumPlaylistStage extends StatelessWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                             ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppTheme.primaryPink,
-                              foregroundColor: Colors.white,
-                              elevation: 0,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
+                            style: AppTheme.primaryCtaStyle(
+                              borderRadius: 999,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10.5,
                               ),
                             ),
                           ),
@@ -297,7 +302,7 @@ class AlbumPlaylistStage extends StatelessWidget {
                                     height: 14,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 2,
-                                      color: AppTheme.accentEmerald,
+                                      color: AppTheme.accentPure,
                                     ),
                                   )
                                 : Icon(
@@ -318,25 +323,23 @@ class AlbumPlaylistStage extends StatelessWidget {
                             ),
                             style: ElevatedButton.styleFrom(
                               backgroundColor: isAllDownloaded
-                                  ? const Color(0x2610B981)
-                                  : const Color(0x1FFFFFFF),
+                                  ? const Color(0x22FFFFFF)
+                                  : const Color(0x12FFFFFF),
                               disabledBackgroundColor: isAllDownloaded
-                                  ? const Color(0x2610B981)
-                                  : const Color(0x14FFFFFF),
-                              foregroundColor: isAllDownloaded
-                                  ? AppTheme.accentEmerald
-                                  : Colors.white,
+                                  ? const Color(0x22FFFFFF)
+                                  : const Color(0x0EFFFFFF),
+                              foregroundColor: AppTheme.textPrimary,
                               disabledForegroundColor: isAllDownloaded
-                                  ? AppTheme.accentEmerald
+                                  ? AppTheme.textPrimary
                                   : AppTheme.textSecondary,
                               elevation: 0,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(999),
                                 side: BorderSide(
                                   color: isAllDownloaded
-                                      ? const Color(0x4D10B981)
-                                      : AppTheme.borderLight,
+                                      ? AppTheme.borderSpecular
+                                      : const Color(0x2EFFFFFF),
                                 ),
                               ),
                             ),
