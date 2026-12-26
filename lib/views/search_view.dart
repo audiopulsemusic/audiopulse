@@ -13,6 +13,7 @@ import '../services/network/cancel_token.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_network_image.dart';
 import '../widgets/album_playlist_stage.dart';
+import '../widgets/glass_surface.dart';
 import 'search/search_skeletons.dart';
 import 'search/artist_group_widgets.dart';
 import '../widgets/track_tile.dart';
@@ -644,11 +645,20 @@ class _SearchViewState extends State<SearchView> {
 
           const SizedBox(height: 16),
 
-          // Search Input Bar (Pilule verre poli)
-          Container(
-            decoration: AppTheme.polishedGlassPill(
-              borderColor: const Color(0x30FFFFFF),
-            ),
+          // Search Input Bar (Verre poli GlassSurface)
+          GlassSurface(
+            borderRadius: 999,
+            blurSigma: 16,
+            color: const Color(0x2E050507),
+            borderColor: const Color(0x38FFFFFF),
+            borderWidth: 0.9,
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x88000000),
+                blurRadius: 16,
+                offset: Offset(0, 6),
+              ),
+            ],
             child: Row(
               children: [
                 const Padding(

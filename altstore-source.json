@@ -21,12 +21,21 @@
       "category": "music",
       "beta": false,
       "screenshotURLs": [],
-      "version": "2.0.2",
+      "version": "2.0.3",
       "versionDate": "2026-12-26",
-      "versionDescription": "Fiabilisation des 3 QR codes de partage iOS (SideStore, AltStore, .ipa) et conformité stricte du manifeste.",
-      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.2/AudioPulse.ipa",
-      "size": 14965200,
+      "versionDescription": "Nouveau logo en verre optique calibré iOS/Android, barre de recherche et boutons Bibliothèque en GlassSurface, et UI Kit Web privé.",
+      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.3/AudioPulse.ipa",
+      "size": 13654210,
       "versions": [
+        {
+          "version": "2.0.3",
+          "buildVersion": "11",
+          "date": "2026-12-26",
+          "size": 13654210,
+          "sha256": "86409102363818005edd247e3cbc3df2c80903572c3e9ad4e52fa442ca20db89",
+          "localizedDescription": "Nouveau logo en verre optique calibré iOS/Android, barre de recherche et boutons Bibliothèque en GlassSurface, et UI Kit Web privé.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.3/AudioPulse.ipa"
+        },
         {
           "version": "2.0.2",
           "buildVersion": "10",

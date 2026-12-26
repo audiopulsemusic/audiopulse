@@ -10,6 +10,7 @@ import '../models/artist.dart';
 import '../theme/app_theme.dart';
 import '../widgets/album_playlist_stage.dart';
 import '../widgets/app_network_image.dart';
+import '../widgets/glass_surface.dart';
 import '../widgets/track_tile.dart';
 import '../widgets/view_hero_banner.dart';
 import '../services/database_service.dart';
@@ -277,8 +278,19 @@ class _HomeViewState extends State<HomeView> {
                 ),
               ),
               const SizedBox(height: 16),
-              Container(
-                decoration: AppTheme.polishedGlassPill(),
+              GlassSurface(
+                borderRadius: 999,
+                blurSigma: 16,
+                color: const Color(0x2E050507),
+                borderColor: const Color(0x38FFFFFF),
+                borderWidth: 0.9,
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x88000000),
+                    blurRadius: 16,
+                    offset: Offset(0, 6),
+                  ),
+                ],
                 child: TextField(
                   onChanged: (val) => setState(() => _searchQuery = val),
                   onSubmitted: (val) {
@@ -355,6 +367,31 @@ class _HomeViewState extends State<HomeView> {
                     label: 'Albums (${sortedAlbums.length})',
                     icon: LucideIcons.disc,
                     keyName: 'albums',
+                  ),
+                  const SizedBox(width: 8),
+                  _buildCircularGlassActionButton(
+                    icon: LucideIcons.shuffle,
+                    tooltip: 'Lecture aléatoire',
+                    isActive: false,
+                    enabled: filteredTracks.isNotEmpty,
+                    onTap: () {
+                      context.read<AudioProvider>().playShuffledAfterCurrent(
+                        filteredTracks,
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _buildCircularGlassActionButton(
+                    icon: LucideIcons.play,
+                    tooltip: 'Tout lire',
+                    isActive: true,
+                    enabled: filteredTracks.isNotEmpty,
+                    onTap: () {
+                      context.read<AudioProvider>().playTrack(
+                        filteredTracks.first,
+                        filteredTracks,
+                      );
+                    },
                   ),
                 ],
               ),
@@ -503,21 +540,28 @@ class _HomeViewState extends State<HomeView> {
     return Expanded(
       child: GestureDetector(
         onTap: () => setState(() => _activeFilter = keyName),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 9.5, horizontal: 8),
-          decoration: AppTheme.polishedGlassPill(
-            isActive: isSelected,
-            highContrastActive: true,
-          ),
+        child: GlassSurface(
+          borderRadius: 999,
+          blurSigma: 16,
+          color: isSelected ? const Color(0x28FFFFFF) : const Color(0x2E050507),
+          borderColor:
+              isSelected ? const Color(0x5CFFFFFF) : const Color(0x38FFFFFF),
+          borderWidth: isSelected ? 1.0 : 0.9,
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x88000000),
+              blurRadius: 16,
+              offset: Offset(0, 6),
+            ),
+          ],
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(
                 icon,
                 size: 13,
-                color: isSelected ? AppTheme.inkInverse : AppTheme.textSecondary,
+                color: isSelected ? AppTheme.textPrimary : AppTheme.textSilver,
               ),
               const SizedBox(width: 5),
               Flexible(
@@ -528,7 +572,7 @@ class _HomeViewState extends State<HomeView> {
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                    color: isSelected ? AppTheme.inkInverse : AppTheme.textSecondary,
+                    color: isSelected ? AppTheme.textPrimary : AppTheme.textSilver,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -540,66 +584,66 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  Widget _buildSectionHeader(String title, List<Track> tracksToPlay) {
-    return SliverToBoxAdapter(
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
+  Widget _buildCircularGlassActionButton({
+    required IconData icon,
+    required String tooltip,
+    required bool isActive,
+    required bool enabled,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.38,
+        child: SizedBox(
+          width: 38,
+          height: 38,
+          child: GlassSurface(
+            borderRadius: 999,
+            blurSigma: 16,
+            color: isActive ? const Color(0x28FFFFFF) : const Color(0x2E050507),
+            borderColor:
+                isActive ? const Color(0x5CFFFFFF) : const Color(0x38FFFFFF),
+            borderWidth: isActive ? 1.0 : 0.9,
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x88000000),
+                blurRadius: 16,
+                offset: Offset(0, 6),
+              ),
+            ],
+            child: Material(
+              color: Colors.transparent,
+              shape: const CircleBorder(),
+              child: InkWell(
+                onTap: enabled ? onTap : null,
+                customBorder: const CircleBorder(),
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: 15,
+                    color: isActive ? AppTheme.textPrimary : AppTheme.textSilver,
+                  ),
+                ),
               ),
             ),
-            Row(
-              children: [
-                IconButton(
-                  onPressed: () {
-                    if (tracksToPlay.isNotEmpty) {
-                      context.read<AudioProvider>().playShuffledAfterCurrent(
-                        tracksToPlay,
-                      );
-                    }
-                  },
-                  style: IconButton.styleFrom(
-                    backgroundColor: const Color(0x18FFFFFF),
-                    side: const BorderSide(color: Color(0x2EFFFFFF), width: 0.8),
-                    shape: const CircleBorder(),
-                  ),
-                  icon: const Icon(
-                    LucideIcons.shuffle,
-                    size: 15,
-                    color: AppTheme.textSilver,
-                  ),
-                  tooltip: 'Lecture aléatoire',
-                ),
-                const SizedBox(width: 6),
-                IconButton(
-                  onPressed: () {
-                    if (tracksToPlay.isNotEmpty) {
-                      context.read<AudioProvider>().playTrack(
-                        tracksToPlay.first,
-                        tracksToPlay,
-                      );
-                    }
-                  },
-                  style: IconButton.styleFrom(
-                    backgroundColor: AppTheme.accentPure,
-                  ),
-                  icon: const Icon(
-                    LucideIcons.play,
-                    size: 15,
-                    color: AppTheme.inkInverse,
-                  ),
-                  tooltip: 'Tout lire',
-                ),
-              ],
-            ),
-          ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(String title) {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Text(
+          title,
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.bold,
+            color: Colors.white,
+          ),
         ),
       ),
     );
@@ -609,7 +653,6 @@ class _HomeViewState extends State<HomeView> {
     return [
       _buildSectionHeader(
         '${tracks.length} ${tracks.length > 1 ? "titres" : "titre"}',
-        tracks,
       ),
       SliverList(
         delegate: SliverChildBuilderDelegate((context, idx) {
@@ -635,7 +678,6 @@ class _HomeViewState extends State<HomeView> {
     return [
       _buildSectionHeader(
         '${sortedArtistNames.length} ${sortedArtistNames.length > 1 ? "artistes" : "artiste"}',
-        allFilteredTracks,
       ),
       SliverFixedExtentList(
         itemExtent: 76.0,
@@ -742,7 +784,6 @@ class _HomeViewState extends State<HomeView> {
     return [
       _buildSectionHeader(
         '${sortedAlbums.length} ${sortedAlbums.length > 1 ? "albums" : "album"}',
-        allFilteredTracks,
       ),
       SliverGrid(
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(

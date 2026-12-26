@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.0.2+10
+version: 2.0.3+11
 
 environment:
   sdk: ^3.10.4
@@ -72,14 +72,14 @@ flutter_launcher_icons:
   android: "launcher_icon"
   image_path: "assets/icon/app_icon.png"
   image_path_android: "assets/icon_variants/android_legacy.png"
-  adaptive_icon_background: "#000000"
-  adaptive_icon_foreground: "assets/icon/app_icon.png"
-  adaptive_icon_foreground_inset: 6
+  adaptive_icon_background: "#08080A"
+  adaptive_icon_foreground: "assets/icon_variants/android_foreground.png"
+  adaptive_icon_foreground_inset: 0
   adaptive_icon_monochrome: "assets/icon_variants/android_monochrome.png"
   min_sdk_android: 21
   ios: true
   remove_alpha_ios: true
-  background_color_ios: "#000000"
+  background_color_ios: "#08080A"
   image_path_ios: "assets/icon/app_icon.png"
   image_path_ios_dark_transparent: "assets/icon/app_icon.png"
   image_path_ios_tinted_grayscale: "assets/icon_variants/ios_tinted.png"
@@ -87,8 +87,8 @@ flutter_launcher_icons:
   web:
     generate: true
     image_path: "assets/icon/app_icon.png"
-    background_color: "#000000"
-    theme_color: "#000000"
+    background_color: "#08080A"
+    theme_color: "#08080A"
   windows:
     generate: true
     image_path: "assets/icon/app_icon.png"
