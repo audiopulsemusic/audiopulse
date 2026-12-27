@@ -3,13 +3,14 @@
 // 2. Local HTTP 206 Partial Content Range server for `/offline-media/*`
 //    (mandatory for Safari iOS <audio> playback & seeking on offline tracks)
 
-const SHELL_CACHE = 'audiopulse-shell-v2';
+const SHELL_CACHE = 'audiopulse-shell-v3';
 const OFFLINE_MEDIA_CACHE = 'audiopulse-offline-media-v1';
 
 const PRECACHE_URLS = [
   './',
   './index.html',
   './manifest.json',
+  './version.json',
   './favicon.png',
   './flutter_bootstrap.js',
   './sqlite3.wasm',
@@ -109,26 +110,22 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Navigation & App Shell static assets: cache-first with background refresh
+  // 3. Navigation & App Shell static assets: network-first when online,
+  //    falling back to SHELL_CACHE when offline (Airplane Mode).
   event.respondWith(
     caches.open(SHELL_CACHE).then(async (cache) => {
-      const cached = await cache.match(request);
-      const networkPromise = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            cache.put(request, response.clone()).catch(() => {});
-          }
-          return response;
-        })
-        .catch(() => null);
-
-      if (cached) {
-        event.waitUntil(networkPromise);
-        return cached;
+      try {
+        const fresh = await fetch(request, { cache: 'no-store' });
+        if (fresh && fresh.status === 200) {
+          cache.put(request, fresh.clone()).catch(() => {});
+          return fresh;
+        }
+      } catch (_) {
+        // Offline or network error: fall back to cache below
       }
 
-      const fresh = await networkPromise;
-      if (fresh) return fresh;
+      const cached = await cache.match(request);
+      if (cached) return cached;
 
       if (request.mode === 'navigate') {
         const fallback = await cache.match('./index.html');

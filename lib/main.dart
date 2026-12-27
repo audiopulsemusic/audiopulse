@@ -233,7 +233,7 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
 
   /// Vérifie de façon non bloquante les mises à jour GitHub (max 1 fois / 24h).
   void _checkForUpdatesPostFrame() {
-    if (_isCheckingUpdate) return;
+    if (kIsWeb || _isCheckingUpdate) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted || _isCheckingUpdate) return;
       _isCheckingUpdate = true;

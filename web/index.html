@@ -95,9 +95,30 @@
   </div>
 
   <script>
+    if ('caches' in window && navigator.onLine) {
+      caches.keys().then(function (keys) {
+        return Promise.all(
+          keys
+            .filter(function (k) { return k.indexOf('audiopulse-shell-') === 0; })
+            .map(function (k) { return caches.delete(k); })
+        );
+      }).catch(function () {});
+    }
+
     if ('serviceWorker' in navigator) {
+      var hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (!hadController) return;
+        if (sessionStorage.getItem('ap_sw_reloaded') === '1') return;
+        sessionStorage.setItem('ap_sw_reloaded', '1');
+        window.location.reload();
+      });
+
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('./pwa_sw.js', { scope: './' }).catch(function () {});
+        navigator.serviceWorker
+          .register('./pwa_sw.js', { scope: './', updateViaCache: 'none' })
+          .then(function (reg) { return reg.update(); })
+          .catch(function () {});
       });
     }
 
