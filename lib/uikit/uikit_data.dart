@@ -210,12 +210,12 @@ class UiKitData {
   ];
 
   static final AppUpdateInfo sampleAndroidUpdateWithSha = AppUpdateInfo(
-    currentVersion: '2.0.2',
-    latestVersion: '2.1.0',
-    tagName: 'v2.1.0',
+    currentVersion: '2.1.0',
+    latestVersion: '2.1.1',
+    tagName: 'v2.1.1',
     releasePageUrl: AppUpdateService.fallbackReleasesPageUri,
     downloadUrl: Uri.parse(
-      'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/app-arm64-v8a-release.apk',
+      'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.1/app-arm64-v8a-release.apk',
     ),
     releaseNotes:
         '• Amélioration du moteur de lecture et transition fluide.\n'
@@ -228,12 +228,12 @@ class UiKitData {
   );
 
   static final AppUpdateInfo sampleAndroidUpdateWithoutSha = AppUpdateInfo(
-    currentVersion: '2.0.2',
-    latestVersion: '2.1.0',
-    tagName: 'v2.1.0',
+    currentVersion: '2.1.0',
+    latestVersion: '2.1.1',
+    tagName: 'v2.1.1',
     releasePageUrl: AppUpdateService.fallbackReleasesPageUri,
     downloadUrl: Uri.parse(
-      'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/app-arm64-v8a-release.apk',
+      'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.1/app-arm64-v8a-release.apk',
     ),
     releaseNotes: 'Correctifs mineurs et améliorations de stabilité.',
     assetFileName: 'app-arm64-v8a-release.apk',
@@ -241,12 +241,12 @@ class UiKitData {
   );
 
   static final AppUpdateInfo sampleIosUpdate = AppUpdateInfo(
-    currentVersion: '2.0.2',
-    latestVersion: '2.1.0',
-    tagName: 'v2.1.0',
+    currentVersion: '2.1.0',
+    latestVersion: '2.1.1',
+    tagName: 'v2.1.1',
     releasePageUrl: AppUpdateService.fallbackReleasesPageUri,
     downloadUrl: Uri.parse(
-      'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/AudioPulse.ipa',
+      'https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.1/AudioPulse.ipa',
     ),
     releaseNotes: 'Support optimisé SideStore / AltStore et CarPlay.',
     assetFileName: 'AudioPulse.ipa',

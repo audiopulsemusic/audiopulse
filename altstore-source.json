@@ -21,12 +21,21 @@
       "category": "music",
       "beta": false,
       "screenshotURLs": [],
-      "version": "2.1.0",
+      "version": "2.1.1",
       "versionDate": "2026-12-27",
-      "versionDescription": "Web App PWA Safari iOS (hors-ligne SQLite Wasm + Cache Storage + HTTP 206, relais Cloudflare Edge, import/export CSV), Android Auto (browse/recherche vocale/reprise à froid), iOS CarPlay/Now Playing enrichi & correctif réduction lecteur.",
-      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/AudioPulse.ipa",
-      "size": 13766401,
+      "versionDescription": "Correctif lecture enchaînée en mode PWA (changement de morceau sans réutiliser l'audio précédent sur just_audio_web), partage des clients InnerTube/YouTube sur Web et mise à jour du cache Service Worker.",
+      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.1/AudioPulse.ipa",
+      "size": 13768020,
       "versions": [
+        {
+          "version": "2.1.1",
+          "buildVersion": "13",
+          "date": "2026-12-27",
+          "size": 13768020,
+          "sha256": "dcc4fef64990d693bdcb6ba7657aa037227ee42731c585cf12a0c9fa6b21d1ff",
+          "localizedDescription": "Correctif lecture enchaînée en mode PWA (changement de morceau sans réutiliser l'audio précédent sur just_audio_web), partage des clients InnerTube/YouTube sur Web et mise à jour du cache Service Worker.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.1/AudioPulse.ipa"
+        },
         {
           "version": "2.1.0",
           "buildVersion": "12",

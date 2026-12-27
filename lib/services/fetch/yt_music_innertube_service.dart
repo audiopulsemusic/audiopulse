@@ -11,18 +11,23 @@ import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import '../network/web_proxy_config.dart';
+import 'innertube/yt_innertube.dart';
 import 'yt_utils.dart';
 
 /// Specialized service for YouTube Music InnerTube API requests (Official Artists, Albums, Discographies)
 class YtMusicInnertubeService {
   final YoutubeExplode _client;
   final BrowserHttpClient _httpClient;
+  final YtInnertubeClient _ytInnertubeClient;
 
   YtMusicInnertubeService({
     YoutubeExplode? client,
     BrowserHttpClient? httpClient,
+    YtInnertubeClient? ytInnertubeClient,
   })  : _client = client ?? YoutubeExplode(),
-        _httpClient = httpClient ?? BrowserHttpClient();
+        _httpClient = httpClient ?? BrowserHttpClient(),
+        _ytInnertubeClient =
+            ytInnertubeClient ?? YtInnertubeClient(httpClient: httpClient);
 
   // LRU Channel / Artist Details Cache
   final Map<String, ({String title, String logoUrl, String bannerUrl})> _channelCache = {};
@@ -620,47 +625,77 @@ class YtMusicInnertubeService {
       // 3. Fallback standard YouTube si YouTube Music n'a rien renvoyé
       if (releases.isEmpty && playlists.isEmpty) {
         cancelToken?.throwIfCancelled();
-        final ytSearch = await NetworkGuard.retryWithBackoff<List<SearchResult>>(
-          cancelToken: cancelToken,
-          operation: () async {
-            try {
-              return await _client.search
-                  .searchContent('$cleanName Official Album', filter: TypeFilters.playlist)
-                  .timeout(const Duration(seconds: 6))
-                  .then((v) => v.toList());
-            } on TimeoutException {
-              throw const NetworkTimeoutException();
-            } on SocketException catch (e) {
-              throw NetworkUnavailableException(e.message);
-            } on http.ClientException catch (e) {
-              throw NetworkUnavailableException(e.message);
+        if (kIsWeb) {
+          final ytPlaylists = await _ytInnertubeClient.searchPlaylists(
+            '$cleanName Official Album',
+            limit: 15,
+          );
+          for (final item in ytPlaylists) {
+            if (!seenIds.contains(item.id)) {
+              seenIds.add(item.id);
+              final title = item.title.trim();
+              final isRelease = item.videoCount <= 28;
+              final alb = Album(
+                id: item.id,
+                title: title,
+                artist: cleanName,
+                artistId: artistId,
+                coverUrl: item.thumbnailUrl,
+                releaseYear: DateTime.now().year,
+                tracksCount: item.videoCount,
+                genre: isRelease ? 'Sortie Officielle' : 'Playlist Artiste',
+                ambientColor: YtUtils.pickAmbientColor(item.id),
+              );
+              if (isRelease) {
+                releases.add(alb);
+              } else if (includePlaylists) {
+                playlists.add(alb);
+              }
             }
-          },
-          maxAttempts: 2,
-        );
+          }
+        } else {
+          final ytSearch = await NetworkGuard.retryWithBackoff<List<SearchResult>>(
+            cancelToken: cancelToken,
+            operation: () async {
+              try {
+                return await _client.search
+                    .searchContent('$cleanName Official Album', filter: TypeFilters.playlist)
+                    .timeout(const Duration(seconds: 6))
+                    .then((v) => v.toList());
+              } on TimeoutException {
+                throw const NetworkTimeoutException();
+              } on SocketException catch (e) {
+                throw NetworkUnavailableException(e.message);
+              } on http.ClientException catch (e) {
+                throw NetworkUnavailableException(e.message);
+              }
+            },
+            maxAttempts: 2,
+          );
 
-        for (final item in ytSearch) {
-          if (item is SearchPlaylist && !seenIds.contains(item.id.value)) {
-            seenIds.add(item.id.value);
-            final title = item.title.trim();
-            final isRelease = item.videoCount <= 28;
+          for (final item in ytSearch) {
+            if (item is SearchPlaylist && !seenIds.contains(item.id.value)) {
+              seenIds.add(item.id.value);
+              final title = item.title.trim();
+              final isRelease = item.videoCount <= 28;
 
-            final alb = Album(
-              id: item.id.value,
-              title: title,
-              artist: cleanName,
-              artistId: artistId,
-              coverUrl: item.thumbnails.isNotEmpty ? item.thumbnails.last.url.toString() : '',
-              releaseYear: DateTime.now().year,
-              tracksCount: item.videoCount,
-              genre: isRelease ? 'Sortie Officielle' : 'Playlist Artiste',
-              ambientColor: YtUtils.pickAmbientColor(item.id.value),
-            );
+              final alb = Album(
+                id: item.id.value,
+                title: title,
+                artist: cleanName,
+                artistId: artistId,
+                coverUrl: item.thumbnails.isNotEmpty ? item.thumbnails.last.url.toString() : '',
+                releaseYear: DateTime.now().year,
+                tracksCount: item.videoCount,
+                genre: isRelease ? 'Sortie Officielle' : 'Playlist Artiste',
+                ambientColor: YtUtils.pickAmbientColor(item.id.value),
+              );
 
-            if (isRelease) {
-              releases.add(alb);
-            } else if (includePlaylists) {
-              playlists.add(alb);
+              if (isRelease) {
+                releases.add(alb);
+              } else if (includePlaylists) {
+                playlists.add(alb);
+              }
             }
           }
         }
@@ -699,12 +734,23 @@ class YtMusicInnertubeService {
     if (_channelCache.containsKey(channelId)) return _channelCache[channelId];
 
     try {
-      final channel = await _client.channels.get(channelId).timeout(const Duration(seconds: 4));
-      final result = (
-        title: channel.title,
-        logoUrl: channel.logoUrl,
-        bannerUrl: channel.bannerUrl,
-      );
+      final ({String title, String logoUrl, String bannerUrl}) result;
+      if (kIsWeb) {
+        final channel = await _ytInnertubeClient.getChannelDetails(channelId);
+        if (channel == null) return null;
+        result = (
+          title: channel.title,
+          logoUrl: channel.logoUrl,
+          bannerUrl: channel.bannerUrl,
+        );
+      } else {
+        final channel = await _client.channels.get(channelId).timeout(const Duration(seconds: 4));
+        result = (
+          title: channel.title,
+          logoUrl: channel.logoUrl,
+          bannerUrl: channel.bannerUrl,
+        );
+      }
       if (_channelCache.length >= 60) _channelCache.remove(_channelCache.keys.first);
       _channelCache[channelId] = result;
       return result;
@@ -861,13 +907,26 @@ class YtMusicInnertubeService {
     if (cancelToken?.isCancelled == true) return null;
     // 3. Fallback: recherche de la chaîne YouTube officielle de l'artiste pour extraire son avatar HD
     try {
-      final channels = await _client.search.search(cleanName, filter: TypeFilters.channel).timeout(const Duration(seconds: 3));
-      if (channels.isNotEmpty) {
-        final chId = channels.first.id.value;
-        final details = await getChannelDetails(chId);
-        if (details != null && details.logoUrl.isNotEmpty) {
-          _channelCache[cacheKey] = details;
-          return details;
+      if (kIsWeb) {
+        final channels = await _ytInnertubeClient.searchChannels(cleanName, limit: 1);
+        if (channels.isNotEmpty) {
+          final ch = channels.first;
+          final details = (await getChannelDetails(ch.id)) ??
+              (title: ch.title, logoUrl: ch.logoUrl, bannerUrl: ch.bannerUrl);
+          if (details.logoUrl.isNotEmpty) {
+            _channelCache[cacheKey] = details;
+            return details;
+          }
+        }
+      } else {
+        final channels = await _client.search.search(cleanName, filter: TypeFilters.channel).timeout(const Duration(seconds: 3));
+        if (channels.isNotEmpty) {
+          final chId = channels.first.id.value;
+          final details = await getChannelDetails(chId);
+          if (details != null && details.logoUrl.isNotEmpty) {
+            _channelCache[cacheKey] = details;
+            return details;
+          }
         }
       }
     } catch (_) {}

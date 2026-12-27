@@ -3,7 +3,7 @@
 // 2. Local HTTP 206 Partial Content Range server for `/offline-media/*`
 //    (mandatory for Safari iOS <audio> playback & seeking on offline tracks)
 
-const SHELL_CACHE = 'audiopulse-shell-v1';
+const SHELL_CACHE = 'audiopulse-shell-v2';
 const OFFLINE_MEDIA_CACHE = 'audiopulse-offline-media-v1';
 
 const PRECACHE_URLS = [

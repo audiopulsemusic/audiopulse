@@ -49,6 +49,9 @@ class BrowserHttpClient extends http.BaseClient {
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (kIsWeb) {
+      return _inner.send(request);
+    }
     final profile = clientProfile(request.url);
     request.headers['User-Agent'] = userAgentFor(request.url);
     request.headers.putIfAbsent('Accept-Language', () => 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7');

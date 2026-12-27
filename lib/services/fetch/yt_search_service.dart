@@ -187,32 +187,60 @@ class YtSearchService {
           .toList();
     }
     try {
-      // Network failures surface as typed errors (so the UI can distinguish
-      // "no results" from "service unavailable"); empty results remain valid.
-      final videoResults = await NetworkGuard.retryWithBackoff(
-        cancelToken: cancelToken,
-        operation: () => _fetchVideos(rawQuery),
-        maxAttempts: 2,
-      );
-      cancelToken?.throwIfCancelled();
-
       final List<Track> tracks = [];
-      for (final video in videoResults.take(limit)) {
-        final parsed = YtUtils.parseUnofficialTrackTitle(video.title, video.author);
-        tracks.add(Track(
-          id: video.id.value,
-          title: parsed.title,
-          artist: parsed.artist,
-          artistId: parsed.extractedFromTitle ? '' : video.channelId.value,
-          uploaderChannelId: video.channelId.value,
-          album: 'Streaming Web',
-          duration: video.duration?.inSeconds ?? 0,
-          coverUrl: YtUtils.getBestThumbnail(video),
-          audioUrl: 'yt://${video.id.value}',
-          genre: 'Streaming Hi-Fi',
-          ambientColor: YtUtils.pickAmbientColor(video.id.value),
-          source: 'youtube',
-        ));
+      if (kIsWeb) {
+        final ytVideos = await _ytInnertubeClient.searchVideos(
+          rawQuery,
+          limit: limit,
+          cancelToken: cancelToken,
+        );
+        cancelToken?.throwIfCancelled();
+        for (final v in ytVideos.take(limit)) {
+          final parsed = YtUtils.parseUnofficialTrackTitle(v.title, v.author);
+          tracks.add(Track(
+            id: v.id,
+            title: parsed.title,
+            artist: parsed.artist,
+            artistId: parsed.extractedFromTitle ? '' : v.channelId,
+            uploaderChannelId: v.channelId,
+            album: 'Streaming Web',
+            duration: v.durationSeconds,
+            coverUrl: v.thumbnailUrl.isNotEmpty
+                ? v.thumbnailUrl
+                : 'https://i.ytimg.com/vi/${v.id}/hqdefault.jpg',
+            audioUrl: 'yt://${v.id}',
+            genre: 'Streaming Hi-Fi',
+            ambientColor: YtUtils.pickAmbientColor(v.id),
+            source: 'youtube',
+          ));
+        }
+      } else {
+        // Network failures surface as typed errors (so the UI can distinguish
+        // "no results" from "service unavailable"); empty results remain valid.
+        final videoResults = await NetworkGuard.retryWithBackoff(
+          cancelToken: cancelToken,
+          operation: () => _fetchVideos(rawQuery),
+          maxAttempts: 2,
+        );
+        cancelToken?.throwIfCancelled();
+
+        for (final video in videoResults.take(limit)) {
+          final parsed = YtUtils.parseUnofficialTrackTitle(video.title, video.author);
+          tracks.add(Track(
+            id: video.id.value,
+            title: parsed.title,
+            artist: parsed.artist,
+            artistId: parsed.extractedFromTitle ? '' : video.channelId.value,
+            uploaderChannelId: video.channelId.value,
+            album: 'Streaming Web',
+            duration: video.duration?.inSeconds ?? 0,
+            coverUrl: YtUtils.getBestThumbnail(video),
+            audioUrl: 'yt://${video.id.value}',
+            genre: 'Streaming Hi-Fi',
+            ambientColor: YtUtils.pickAmbientColor(video.id.value),
+            source: 'youtube',
+          ));
+        }
       }
 
       if (tracks.isNotEmpty) {
@@ -256,44 +284,63 @@ class YtSearchService {
     }
 
     try {
-      final searchResults = await NetworkGuard.retryWithBackoff<List<SearchResult>>(
-        operation: () async {
-          try {
-            return await _client.search
-                .searchContent(rawQuery, filter: TypeFilters.playlist)
-                .timeout(const Duration(seconds: 5))
-                .then((v) => v.toList());
-          } on TimeoutException {
-            throw const NetworkTimeoutException();
-          } on SocketException catch (e) {
-            throw NetworkUnavailableException(e.message);
-          } on http.ClientException catch (e) {
-            throw NetworkUnavailableException(e.message);
-          }
-        },
-        maxAttempts: 2,
-      );
-
       final List<Album> playlists = [];
-      for (final item in searchResults) {
-        if (item is SearchPlaylist) {
-          String cover = '';
-          if (item.thumbnails.isNotEmpty) {
-            cover = item.thumbnails.last.url.toString();
-          }
-
+      if (kIsWeb) {
+        final ytPlaylists = await _ytInnertubeClient.searchPlaylists(
+          rawQuery,
+          limit: limit,
+        );
+        for (final item in ytPlaylists.take(limit)) {
           playlists.add(Album(
-            id: item.id.value,
+            id: item.id,
             title: item.title,
-            artist: '',
-            coverUrl: cover,
+            artist: item.author,
+            coverUrl: item.thumbnailUrl,
             releaseYear: DateTime.now().year,
             tracksCount: item.videoCount,
             genre: 'YouTube Playlist',
-            ambientColor: YtUtils.pickAmbientColor(item.id.value),
+            ambientColor: YtUtils.pickAmbientColor(item.id),
           ));
+        }
+      } else {
+        final searchResults = await NetworkGuard.retryWithBackoff<List<SearchResult>>(
+          operation: () async {
+            try {
+              return await _client.search
+                  .searchContent(rawQuery, filter: TypeFilters.playlist)
+                  .timeout(const Duration(seconds: 5))
+                  .then((v) => v.toList());
+            } on TimeoutException {
+              throw const NetworkTimeoutException();
+            } on SocketException catch (e) {
+              throw NetworkUnavailableException(e.message);
+            } on http.ClientException catch (e) {
+              throw NetworkUnavailableException(e.message);
+            }
+          },
+          maxAttempts: 2,
+        );
 
-          if (playlists.length >= limit) break;
+        for (final item in searchResults) {
+          if (item is SearchPlaylist) {
+            String cover = '';
+            if (item.thumbnails.isNotEmpty) {
+              cover = item.thumbnails.last.url.toString();
+            }
+
+            playlists.add(Album(
+              id: item.id.value,
+              title: item.title,
+              artist: '',
+              coverUrl: cover,
+              releaseYear: DateTime.now().year,
+              tracksCount: item.videoCount,
+              genre: 'YouTube Playlist',
+              ambientColor: YtUtils.pickAmbientColor(item.id.value),
+            ));
+
+            if (playlists.length >= limit) break;
+          }
         }
       }
 
@@ -1014,7 +1061,7 @@ class YtSearchService {
           }
         }
 
-        if (directTracks.isEmpty && isStandardPlaylist) {
+        if (directTracks.isEmpty && isStandardPlaylist && !kIsWeb) {
           try {
             final videos = await _client.playlists
                 .getVideos(cleanPlId)
@@ -1227,6 +1274,45 @@ class YtSearchService {
       final targetAlbumQuery = (track.album != "Single Web" && track.album != "Master Hi-Fi • 320k eq" && track.album != "Single")
           ? '${track.artist} ${track.album}'
           : '${track.artist} Album';
+
+      if (kIsWeb) {
+        final ytPlaylists = await _ytInnertubeClient.searchPlaylists(
+          targetAlbumQuery,
+          limit: 8,
+        );
+        final candidatePl = ytPlaylists
+            .where((p) => p.videoCount >= 3 && p.videoCount <= 38)
+            .firstOrNull;
+        if (candidatePl != null) {
+          final pl = await _ytInnertubeClient.getPlaylist(
+            candidatePl.id,
+            maxVideos: 24,
+            cancelToken: cancelToken,
+          );
+          if (pl != null && pl.videos.isNotEmpty) {
+            final albumTracks = pl.videos.map((v) {
+              final cleaned = YtUtils.parseCleanTitleAndArtist(v.title, v.author);
+              return Track(
+                id: v.id,
+                title: cleaned['title']!,
+                artist: cleaned['artist']!,
+                album: candidatePl.title.trim(),
+                duration: v.durationSeconds > 0 ? v.durationSeconds : 210,
+                coverUrl: v.thumbnailUrl.isNotEmpty
+                    ? v.thumbnailUrl
+                    : 'https://i.ytimg.com/vi/${v.id}/hqdefault.jpg',
+                audioUrl: 'yt://${v.id}',
+                genre: 'Sortie Officielle',
+                ambientColor: YtUtils.pickAmbientColor(v.id),
+              );
+            }).toList();
+            final res = (albumName: candidatePl.title.trim(), tracks: albumTracks);
+            _cacheAlbumResult(albumCacheKey, track.id, res);
+            return res;
+          }
+        }
+        return (albumName: null, tracks: <Track>[]);
+      }
 
       final searchResults = await _client.search
           .searchContent(targetAlbumQuery, filter: TypeFilters.playlist)
@@ -1655,7 +1741,7 @@ class YtSearchService {
           if (e is RequestCancelledException) rethrow;
         }
       }
-      if (uploaderChannelId.isEmpty && cancelToken?.isCancelled != true) {
+      if (!kIsWeb && uploaderChannelId.isEmpty && cancelToken?.isCancelled != true) {
         try {
           final video = await _client.videos
               .get(videoId)

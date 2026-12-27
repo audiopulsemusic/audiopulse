@@ -15,6 +15,7 @@ class AudioPlayerService {
   StreamSubscription<PlayerState>? _logSubscription;
   Future<void> _commandTail = Future<void>.value();
   bool _isDisposed = false;
+  bool _hasWebActivePlaylist = false;
 
   AudioPlayerService() {
     if (enableAudioLogs) {
@@ -62,9 +63,36 @@ class AudioPlayerService {
     return completer.future;
   }
 
-  Future<void> _setAudioSource(AudioSource source, {Track? track}) async {
+  /// Loads [source] on [_player].
+  ///
+  /// Workaround for `just_audio` 0.10.x + `just_audio_web` 0.4.x:
+  /// `AudioPlayer.setAudioSource` reuses an internal `ConcatenatingAudioSource`
+  /// with a constant ID, while `Html5AudioPlayer.getAudioSource` caches players
+  /// by ID without updating children. When `stop()` is skipped on Web (to keep
+  /// Safari iOS's unlocked `<audio>` element alive across track transitions),
+  /// subsequent `setAudioSource` calls replay the very first track's URI.
+  /// Appending the new source and removing the previous entries updates the
+  /// cached `ConcatenatingAudioSourcePlayer` in-place on the same `<audio>`
+  /// element.
+  Future<void> _loadSourceOnPlayer(AudioSource source) async {
+    if (kIsWeb && _hasWebActivePlaylist && _player.audioSources.isNotEmpty) {
+      final previousCount = _player.audioSources.length;
+      await _player.addAudioSource(source);
+      await _player.removeAudioSourceRange(0, previousCount);
+      return;
+    }
     try {
       await _player.setAudioSource(source);
+    } finally {
+      if (kIsWeb && _player.audioSources.isNotEmpty) {
+        _hasWebActivePlaylist = true;
+      }
+    }
+  }
+
+  Future<void> _setAudioSource(AudioSource source, {Track? track}) async {
+    try {
+      await _loadSourceOnPlayer(source);
     } catch (e) {
       if (kDebugMode && enableAudioLogs) {
         debugPrint('[AudioPlayer] ⚠️ setAudioSource standard failed: $e');
@@ -73,7 +101,7 @@ class AudioPlayerService {
         if (kDebugMode && enableAudioLogs) {
           debugPrint('[AudioPlayer] 🔄 Retry setAudioSource direct sans tag MediaItem...');
         }
-        await _player.setAudioSource(AudioSource.uri(source.uri));
+        await _loadSourceOnPlayer(AudioSource.uri(source.uri));
       } else {
         rethrow;
       }
@@ -90,6 +118,7 @@ class AudioPlayerService {
 
   Future<void> _setAudioTrack(Track track, {String? url}) async {
     await _player.stop();
+    _hasWebActivePlaylist = false;
 
     final mediaItem = MediaItem(
       id: track.id,
@@ -179,7 +208,10 @@ class AudioPlayerService {
   }
 
   Future<void> stop() async {
-    await _enqueue(_player.stop);
+    await _enqueue(() async {
+      _hasWebActivePlaylist = false;
+      await _player.stop();
+    });
   }
 
   void dispose() {

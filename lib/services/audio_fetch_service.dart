@@ -35,9 +35,11 @@ class AudioFetchService {
   }) {
     final sharedBrowser = browserClient ?? BrowserHttpClient();
     final sharedClient = client ?? YoutubeExplode();
+    final sharedYtInnertubeClient = YtInnertubeClient(httpClient: sharedBrowser);
     final sharedInnertube = YtMusicInnertubeService(
       client: sharedClient,
       httpClient: sharedBrowser,
+      ytInnertubeClient: sharedYtInnertubeClient,
     );
     return AudioFetchService._internal(
       browserClient: sharedBrowser,
@@ -48,7 +50,7 @@ class AudioFetchService {
         client: sharedClient,
         innertubeService: sharedInnertube,
         httpClient: sharedBrowser,
-        ytInnertubeClient: YtInnertubeClient(httpClient: sharedBrowser),
+        ytInnertubeClient: sharedYtInnertubeClient,
       ),
     );
   }
