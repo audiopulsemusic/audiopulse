@@ -1,19 +1,22 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../models/album.dart';
 import '../../models/artist.dart';
+import '../../models/collection_type.dart';
 import '../../models/search_engine_response.dart';
 import '../../models/track.dart';
 import '../../services/fuzzy_matcher.dart';
+import '../../utils/io_compat.dart';
 import '../database_service.dart';
 import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
+import '../network/web_proxy_config.dart';
+import 'innertube/yt_innertube.dart';
 import 'yt_music_innertube_service.dart';
 import 'yt_utils.dart';
 
@@ -23,6 +26,7 @@ class YtSearchService {
   final YtMusicInnertubeService _innertubeService;
   final http.Client _httpClient;
   final bool _ownsHttpClient;
+  final YtInnertubeClient _ytInnertubeClient;
 
   // Search results Cache (Clean Query -> List<Track>)
   final Map<String, List<Track>> _searchCache = {};
@@ -37,19 +41,59 @@ class YtSearchService {
   static const Duration _albumCacheTtl = Duration(minutes: 15);
   static const int _albumCacheMax = 80;
 
+  // Unofficial track -> official artist & candidate playlist albums cache
+  final Map<String, ({
+    ({Artist officialArtist, String uploaderChannelId, List<Album> candidateAlbums})? result,
+    DateTime cachedAt,
+  })> _unofficialAlbumCache = {};
+
   YtSearchService({
     YoutubeExplode? client,
     YtMusicInnertubeService? innertubeService,
     http.Client? httpClient,
+    YtInnertubeClient? ytInnertubeClient,
   })  : _client = client ?? YoutubeExplode(),
         _innertubeService = innertubeService ?? YtMusicInnertubeService(client: client),
         _httpClient = httpClient ?? http.Client(),
-        _ownsHttpClient = httpClient == null;
+        _ownsHttpClient = httpClient == null,
+        _ytInnertubeClient = ytInnertubeClient ?? YtInnertubeClient(httpClient: httpClient);
 
   void dispose() {
     if (_ownsHttpClient) {
       _httpClient.close();
+      _ytInnertubeClient.close();
     }
+  }
+
+  static const Map<String, String> _ytmWebRemixHeaders = {
+    'User-Agent':
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+    'Content-Type': 'application/json',
+    'Origin': 'https://music.youtube.com',
+  };
+
+  Future<http.Response> _postYtm(
+    Uri uri, {
+    required String body,
+    CancelToken? cancelToken,
+    Duration timeout = const Duration(seconds: 9),
+  }) {
+    final rewritten =
+        WebProxyConfig.rewriteInnertubeRequest(uri, _ytmWebRemixHeaders);
+    final effectiveHeaders = kIsWeb
+        ? <String, String>{
+            'Content-Type': 'application/json',
+            ...rewritten.extraHeaders,
+          }
+        : _ytmWebRemixHeaders;
+    return NetworkGuard.postAbortable(
+      _httpClient,
+      rewritten.uri,
+      headers: effectiveHeaders,
+      body: body,
+      cancelToken: cancelToken,
+      timeout: timeout,
+    );
   }
 
   void clearCache() {
@@ -58,6 +102,7 @@ class YtSearchService {
     _searchInFlight.clear();
     _albumCache.clear();
     _albumCacheTime.clear();
+    _unofficialAlbumCache.clear();
   }
 
   void _cacheAlbumResult(String albumCacheKey, String trackId, ({String? albumName, List<Track> tracks}) res) {
@@ -153,12 +198,13 @@ class YtSearchService {
 
       final List<Track> tracks = [];
       for (final video in videoResults.take(limit)) {
-        final cleaned = YtUtils.parseCleanTitleAndArtist(video.title, video.author);
+        final parsed = YtUtils.parseUnofficialTrackTitle(video.title, video.author);
         tracks.add(Track(
           id: video.id.value,
-          title: cleaned['title'] ?? video.title,
-          artist: cleaned['artist'] ?? video.author,
-          artistId: video.channelId.value,
+          title: parsed.title,
+          artist: parsed.artist,
+          artistId: parsed.extractedFromTitle ? '' : video.channelId.value,
+          uploaderChannelId: video.channelId.value,
           album: 'Streaming Web',
           duration: video.duration?.inSeconds ?? 0,
           coverUrl: YtUtils.getBestThumbnail(video),
@@ -359,14 +405,8 @@ class YtSearchService {
     }
 
     try {
-      final res = await NetworkGuard.postAbortable(
-        _httpClient,
+      final res = await _postYtm(
         Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
-        headers: const {
-          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-          'Content-Type': 'application/json',
-          'Origin': 'https://music.youtube.com',
-        },
         body: jsonEncode({
           'context': {
             'client': {
@@ -531,14 +571,8 @@ class YtSearchService {
     }
 
     try {
-      final res = await NetworkGuard.postAbortable(
-        _httpClient,
+      final res = await _postYtm(
         Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
-        headers: const {
-          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-          'Content-Type': 'application/json',
-          'Origin': 'https://music.youtube.com',
-        },
         body: jsonEncode({
           'context': {
             'client': {
@@ -877,14 +911,8 @@ class YtSearchService {
         // Resolve official album browseId via YouTube Music InnerTube Albums search
         try {
           final query = '${track.artist} ${track.album}'.trim();
-          final ytmSearch = await NetworkGuard.postAbortable(
-            _httpClient,
+          final ytmSearch = await _postYtm(
             Uri.parse('https://music.youtube.com/youtubei/v1/search?prettyPrint=false'),
-            headers: const {
-              'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-              'Content-Type': 'application/json',
-              'Origin': 'https://music.youtube.com',
-            },
             body: jsonEncode({
               'context': {
                 'client': {
@@ -948,8 +976,45 @@ class YtSearchService {
 
       if (isLikelyPlaylistOrAlbum) {
         final List<Track> directTracks = [];
+        final isPromotedOrYoutubePlaylist = isStandardPlaylist &&
+            (track.genre == 'Album' ||
+                track.genre == 'Sortie Officielle' ||
+                track.source == 'youtube' ||
+                resolvedBrowseId.isEmpty);
 
-        if (isStandardPlaylist && resolvedBrowseId.isEmpty) {
+        if (isPromotedOrYoutubePlaylist) {
+          try {
+            final plItem = await _ytInnertubeClient
+                .getPlaylist(cleanPlId, maxVideos: 60, cancelToken: cancelToken)
+                .timeout(const Duration(seconds: 8));
+            if (plItem != null && plItem.videos.isNotEmpty) {
+              final isArtistAlbum =
+                  track.genre == 'Album' || track.genre == 'Sortie Officielle';
+              for (final v in plItem.videos) {
+                directTracks.add(_trackFromPlaylistVideo(
+                  videoId: v.id,
+                  rawTitle: v.title,
+                  rawAuthor: v.author,
+                  videoChannelId: v.channelId,
+                  durationSeconds: v.durationSeconds,
+                  coverUrl: v.thumbnailUrl,
+                  albumTitle: albumNameStr,
+                  albumId: cleanPlId,
+                  forcedArtistName: isArtistAlbum ? track.artist : '',
+                  forcedArtistId: isArtistAlbum ? track.artistId : '',
+                  forcedUploaderChannelId: track.uploaderChannelId,
+                  genre: isArtistAlbum ? 'Album' : 'Playlist Track',
+                  source: isArtistAlbum ? 'youtube' : 'music',
+                ));
+              }
+            }
+          } catch (e) {
+            if (e is RequestCancelledException) rethrow;
+            if (kDebugMode) debugPrint('[PlaylistTracks] InnerTube getPlaylist fallback: $e');
+          }
+        }
+
+        if (directTracks.isEmpty && isStandardPlaylist) {
           try {
             final videos = await _client.playlists
                 .getVideos(cleanPlId)
@@ -957,18 +1022,23 @@ class YtSearchService {
                 .toList()
                 .timeout(const Duration(seconds: 8));
 
+            final isArtistAlbum =
+                track.genre == 'Album' || track.genre == 'Sortie Officielle';
             for (final v in videos) {
-              final cleaned = YtUtils.parseCleanTitleAndArtist(v.title, v.author);
-              directTracks.add(Track(
-                id: v.id.value,
-                title: cleaned['title']!,
-                artist: cleaned['artist']!,
-                album: albumNameStr,
-                duration: v.duration?.inSeconds ?? 200,
+              directTracks.add(_trackFromPlaylistVideo(
+                videoId: v.id.value,
+                rawTitle: v.title,
+                rawAuthor: v.author,
+                videoChannelId: v.channelId.value,
+                durationSeconds: v.duration?.inSeconds ?? 200,
                 coverUrl: YtUtils.getBestThumbnail(v),
-                audioUrl: 'yt://${v.id.value}',
-                genre: 'Playlist Track',
-                ambientColor: YtUtils.pickAmbientColor(v.id.value),
+                albumTitle: albumNameStr,
+                albumId: cleanPlId,
+                forcedArtistName: isArtistAlbum ? track.artist : '',
+                forcedArtistId: isArtistAlbum ? track.artistId : '',
+                forcedUploaderChannelId: track.uploaderChannelId,
+                genre: isArtistAlbum ? 'Album' : 'Playlist Track',
+                source: isArtistAlbum ? 'youtube' : 'music',
               ));
             }
           } catch (e) {
@@ -982,14 +1052,8 @@ class YtSearchService {
                 ? resolvedBrowseId
                 : (isMprebAlbum || rawId.startsWith('VL') ? rawId : 'VL$cleanPlId');
 
-            final res = await NetworkGuard.postAbortable(
-              _httpClient,
+            final res = await _postYtm(
               Uri.parse('https://music.youtube.com/youtubei/v1/browse?prettyPrint=false'),
-              headers: const {
-                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
-                'Content-Type': 'application/json',
-                'Origin': 'https://music.youtube.com',
-              },
               body: jsonEncode({
                 'context': {
                   'client': {
@@ -1443,5 +1507,308 @@ class YtSearchService {
       isYoutubeTitle: true,
     );
     return score >= 55.0;
+  }
+
+  /// Construit un [Track] propre à partir d'une vidéo issue d'une playlist YouTube.
+  Track _trackFromPlaylistVideo({
+    required String videoId,
+    required String rawTitle,
+    required String rawAuthor,
+    required String videoChannelId,
+    required int durationSeconds,
+    required String coverUrl,
+    required String albumTitle,
+    required String albumId,
+    String forcedArtistName = '',
+    String forcedArtistId = '',
+    String forcedArtistAvatarUrl = '',
+    String forcedUploaderChannelId = '',
+    String genre = 'Album',
+    String source = 'youtube',
+  }) {
+    final fallbackAuthor =
+        forcedArtistName.trim().isNotEmpty ? forcedArtistName : rawAuthor;
+    final parsed = YtUtils.parseUnofficialTrackTitle(rawTitle, fallbackAuthor);
+    final useForcedArtist = forcedArtistName.trim().isNotEmpty;
+    final matchesForcedArtist = useForcedArtist &&
+        (!parsed.extractedFromTitle ||
+            FuzzyMatcher.calculateScore(
+                  query: forcedArtistName,
+                  title: parsed.artist,
+                ) >=
+                70.0);
+
+    final effectiveTitle =
+        useForcedArtist && !matchesForcedArtist ? rawTitle.trim() : parsed.title;
+    final effectiveArtist =
+        useForcedArtist ? forcedArtistName.trim() : parsed.artist;
+    final effectiveUploader = videoChannelId.trim().isNotEmpty
+        ? videoChannelId.trim()
+        : forcedUploaderChannelId.trim();
+
+    return Track(
+      id: videoId,
+      title: effectiveTitle.isNotEmpty ? effectiveTitle : rawTitle.trim(),
+      artist: effectiveArtist,
+      artistId: useForcedArtist
+          ? forcedArtistId
+          : (parsed.extractedFromTitle ? '' : videoChannelId),
+      artistAvatarUrl: forcedArtistAvatarUrl,
+      uploaderChannelId: effectiveUploader,
+      album: albumTitle,
+      albumId: albumId,
+      duration: durationSeconds > 0 ? durationSeconds : 180,
+      coverUrl: coverUrl.isNotEmpty
+          ? coverUrl
+          : 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg',
+      audioUrl: 'yt://$videoId',
+      genre: genre,
+      ambientColor: YtUtils.pickAmbientColor(videoId),
+      source: source,
+    );
+  }
+
+  /// Extrait le véritable videoId YouTube (11 caractères) depuis `audioUrl` (`yt://...`)
+  /// ou `id`, afin de gérer aussi les pistes ghost résolues (`id: local_trk_...`).
+  static final RegExp _youtubeVideoIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+
+  static String _extractRealVideoId(Track track) {
+    final audioUrl = track.audioUrl.trim();
+    if (audioUrl.startsWith('yt://')) {
+      final candidate = audioUrl.substring(5).trim();
+      if (_youtubeVideoIdRegex.hasMatch(candidate)) return candidate;
+    }
+    final id = track.id.trim();
+    if (_youtubeVideoIdRegex.hasMatch(id)) return id;
+    return '';
+  }
+
+  /// Résout un morceau YouTube non officiel (`"Artiste - Titre"`) vers la page
+  /// de l'artiste officiel YouTube Music et inspecte uniquement les playlists
+  /// créées par la chaîne YouTube qui publie le morceau afin de les promouvoir
+  /// en albums pour l'artiste officiel.
+  Future<
+    ({
+      Artist officialArtist,
+      String uploaderChannelId,
+      List<Album> candidateAlbums,
+    })?
+  > resolveUnofficialTrackToOfficialArtistAndAlbums(
+    Track track, {
+    CancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) return null;
+    final artistQuery = track.artist.trim();
+    final videoId = _extractRealVideoId(track);
+    if (videoId.isEmpty || artistQuery.isEmpty || track.source == 'music') {
+      return null;
+    }
+
+    final cached = _unofficialAlbumCache[videoId];
+    if (cached != null &&
+        DateTime.now().difference(cached.cachedAt) < _albumCacheTtl) {
+      return cached.result;
+    }
+
+    try {
+      // 1. Résoudre le véritable artiste officiel sur YouTube Music
+      final artistCandidates = await searchInnerTubeArtists(
+        artistQuery,
+        limit: 3,
+        cancelToken: cancelToken,
+      );
+      if (cancelToken?.isCancelled == true) return null;
+
+      Artist? officialArtist;
+      final normQuery = FuzzyMatcher.normalize(artistQuery);
+      for (final candidate in artistCandidates) {
+        if (candidate.id.isEmpty) continue;
+        final normCandidate = FuzzyMatcher.normalize(candidate.name);
+        if (normCandidate == normQuery ||
+            FuzzyMatcher.calculateScore(
+                  query: artistQuery,
+                  title: candidate.name,
+                ) >=
+                85.0) {
+          officialArtist = candidate;
+          break;
+        }
+      }
+      if (officialArtist == null) {
+        _unofficialAlbumCache[videoId] = (
+          result: null,
+          cachedAt: DateTime.now(),
+        );
+        return null;
+      }
+
+      // 2. Déterminer la chaîne YouTube qui a publié la vidéo
+      var uploaderChannelId = track.uploaderChannelId.trim();
+      if (uploaderChannelId.isEmpty) {
+        try {
+          uploaderChannelId = (await _ytInnertubeClient.getVideoChannelId(
+                    videoId,
+                    cancelToken: cancelToken,
+                  )) ??
+              '';
+        } catch (e) {
+          if (e is RequestCancelledException) rethrow;
+        }
+      }
+      if (uploaderChannelId.isEmpty && cancelToken?.isCancelled != true) {
+        try {
+          final video = await _client.videos
+              .get(videoId)
+              .timeout(const Duration(seconds: 4));
+          uploaderChannelId = video.channelId.value.trim();
+        } catch (_) {}
+      }
+
+      if (uploaderChannelId.isEmpty ||
+          uploaderChannelId == officialArtist.id ||
+          cancelToken?.isCancelled == true) {
+        return null;
+      }
+
+      // 3. Récupérer uniquement les playlists créées par cette chaîne non officielle
+      final channelPlaylists = await _ytInnertubeClient.getChannelPlaylists(
+        uploaderChannelId,
+        maxPlaylists: 20,
+        cancelToken: cancelToken,
+      );
+      if (cancelToken?.isCancelled == true) return null;
+
+      if (channelPlaylists.isEmpty) {
+        final emptyRes = (
+          officialArtist: officialArtist,
+          uploaderChannelId: uploaderChannelId,
+          candidateAlbums: const <Album>[],
+        );
+        _unofficialAlbumCache[videoId] = (
+          result: emptyRes,
+          cachedAt: DateTime.now(),
+        );
+        return emptyRes;
+      }
+
+      // 4. Trier les playlists candidates par pertinence (nom d'artiste + taille album/mixtape)
+      final artistLower = officialArtist.name.toLowerCase();
+      final artistTokens = artistLower
+          .split(RegExp(r'\s+'))
+          .where((t) => t.length >= 2)
+          .toList();
+
+      int scorePlaylist(YtPlaylistItem pl) {
+        int score = 0;
+        final titleLower = pl.title.toLowerCase();
+        if (titleLower.contains(artistLower)) score += 50;
+        for (final tok in artistTokens) {
+          if (titleLower.contains(tok)) score += 15;
+        }
+        if (pl.videoCount >= 2 && pl.videoCount <= 35) {
+          score += 20;
+        } else if (pl.videoCount > 60) {
+          score -= 20;
+        }
+        return score;
+      }
+
+      final sortedPlaylists = List<YtPlaylistItem>.from(channelPlaylists)
+        ..sort((a, b) => scorePlaylist(b).compareTo(scorePlaylist(a)));
+      final toInspect = sortedPlaylists.take(12).toList();
+
+      // 5. Inspecter les playlists par lots bornés de 4 pour vérifier si elles contiennent track.id
+      final candidateAlbums = <Album>[];
+      const batchSize = 4;
+      for (var i = 0; i < toInspect.length; i += batchSize) {
+        if (cancelToken?.isCancelled == true) return null;
+        final batch = toInspect.sublist(i, min(i + batchSize, toInspect.length));
+        final fetched = await Future.wait(
+          batch.map(
+            (pl) => _ytInnertubeClient
+                .getPlaylist(pl.id, maxVideos: 60, cancelToken: cancelToken)
+                .catchError((_) => null),
+          ),
+        );
+
+        for (var j = 0; j < batch.length; j++) {
+          final summary = batch[j];
+          final full = fetched[j];
+          if (full == null || full.videos.isEmpty) continue;
+          final containsTarget = full.videos.any((v) => v.id == videoId);
+          if (!containsTarget) continue;
+
+          final rawPlTitle =
+              full.title.isNotEmpty ? full.title : summary.title;
+          final cleanedTitle = YtUtils.cleanTitle(
+            rawPlTitle,
+            artist: officialArtist.name,
+          );
+          final albumTitle =
+              cleanedTitle.isNotEmpty ? cleanedTitle : rawPlTitle.trim();
+          final albumCover = full.thumbnailUrl.isNotEmpty
+              ? full.thumbnailUrl
+              : (summary.thumbnailUrl.isNotEmpty
+                  ? summary.thumbnailUrl
+                  : track.coverUrl);
+
+          final builtTracks = full.videos
+              .map(
+                (v) => _trackFromPlaylistVideo(
+                  videoId: v.id,
+                  rawTitle: v.title,
+                  rawAuthor: v.author,
+                  videoChannelId: v.channelId,
+                  durationSeconds: v.durationSeconds,
+                  coverUrl: v.thumbnailUrl,
+                  albumTitle: albumTitle,
+                  albumId: full.id,
+                  forcedArtistName: officialArtist!.name,
+                  forcedArtistId: officialArtist.id,
+                  forcedArtistAvatarUrl: officialArtist.avatarUrl,
+                  forcedUploaderChannelId: uploaderChannelId,
+                  genre: 'Album',
+                  source: 'youtube',
+                ),
+              )
+              .toList();
+
+          candidateAlbums.add(
+            Album(
+              id: full.id,
+              title: albumTitle,
+              artist: officialArtist.name,
+              artistId: officialArtist.id,
+              coverUrl: albumCover,
+              releaseYear:
+                  track.releaseYear > 0 ? track.releaseYear : DateTime.now().year,
+              tracksCount: full.videos.length,
+              genre: 'Album',
+              collectionType: CollectionType.album,
+              ambientColor: YtUtils.pickAmbientColor(full.id),
+              tracks: builtTracks,
+            ),
+          );
+        }
+      }
+
+      final result = (
+        officialArtist: officialArtist,
+        uploaderChannelId: uploaderChannelId,
+        candidateAlbums: candidateAlbums,
+      );
+      _unofficialAlbumCache[videoId] = (
+        result: result,
+        cachedAt: DateTime.now(),
+      );
+      return result;
+    } on RequestCancelledException {
+      return null;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[YtSearch] resolveUnofficialTrack error: $e');
+      }
+      return null;
+    }
   }
 }

@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -9,6 +8,8 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../utils/io_compat.dart';
 
 import 'network/cancel_token.dart';
 import 'network/network_exception.dart';
@@ -529,7 +530,11 @@ class AppUpdateService {
   }
 
   Future<Directory> _resolveUpdatesRootDir() async {
-    final base = await (_cacheDirProvider ?? getTemporaryDirectory)();
+    if (_cacheDirProvider != null) {
+      final base = await _cacheDirProvider();
+      return Directory(p.join(base.path, _updatesSubdir));
+    }
+    final base = await getTemporaryDirectory();
     return Directory(p.join(base.path, _updatesSubdir));
   }
 

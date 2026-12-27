@@ -125,25 +125,48 @@ class YtUtils {
     return s.isNotEmpty ? s : rawTitle.trim();
   }
 
-  /// Extract clean title and artist by removing the "TEXT - " prefix only, keeping the rest intact
-  static Map<String, String> parseCleanTitleAndArtist(String rawTitle, String author) {
-    String cleanTitle = rawTitle.trim();
-    String cleanArtist = author.replaceAll(' - Topic', '').replaceAll(' Official', '').replaceAll(' VEVO', '').trim();
+  /// Parse an unofficial YouTube title formatted as `"Artist - Title"` (or `–` / `—`),
+  /// returning the cleaned artist, title, and whether the artist was extracted from the title.
+  static ({String artist, String title, bool extractedFromTitle}) parseUnofficialTrackTitle(
+    String rawTitle,
+    String author,
+  ) {
+    final cleanedTitle = rawTitle.trim();
+    final cleanedAuthor = author
+        .replaceAll(' - Topic', '')
+        .replaceAll(' Official', '')
+        .replaceAll(' VEVO', '')
+        .trim();
 
-    if (cleanTitle.contains(' - ')) {
-      final parts = cleanTitle.split(' - ');
-      final potentialArtist = parts[0].trim();
-      final potentialTitle = parts.sublist(1).join(' - ').trim();
+    for (final sep in const [' - ', ' – ', ' — ']) {
+      if (cleanedTitle.contains(sep)) {
+        final parts = cleanedTitle.split(sep);
+        final potentialArtist = parts[0].trim();
+        final potentialTitle = parts.sublist(1).join(sep).trim();
 
-      if (potentialArtist.isNotEmpty && potentialTitle.isNotEmpty) {
-        cleanArtist = potentialArtist;
-        cleanTitle = potentialTitle;
+        if (potentialArtist.isNotEmpty && potentialTitle.isNotEmpty) {
+          return (
+            artist: potentialArtist,
+            title: potentialTitle,
+            extractedFromTitle: true,
+          );
+        }
       }
     }
 
+    return (
+      artist: cleanedAuthor.isNotEmpty ? cleanedAuthor : author.trim(),
+      title: cleanedTitle.isNotEmpty ? cleanedTitle : rawTitle.trim(),
+      extractedFromTitle: false,
+    );
+  }
+
+  /// Extract clean title and artist by removing the "TEXT - " prefix only, keeping the rest intact
+  static Map<String, String> parseCleanTitleAndArtist(String rawTitle, String author) {
+    final parsed = parseUnofficialTrackTitle(rawTitle, author);
     return {
-      'artist': cleanArtist.isNotEmpty ? cleanArtist : author.trim(),
-      'title': cleanTitle.isNotEmpty ? cleanTitle : rawTitle.trim(),
+      'artist': parsed.artist,
+      'title': parsed.title,
     };
   }
 

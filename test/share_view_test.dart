@@ -79,6 +79,15 @@ void main() {
     final ipaQr = tester.widget<QrImageView>(find.byType(QrImageView));
     expect(ipaQr.errorCorrectionLevel, QrErrorCorrectLevel.M);
 
+    // QR #4 : Web App (PWA Safari sans PC)
+    await tester.tap(find.text('Web App'));
+    await tester.pumpAndSettle();
+    expect(find.text('Installation instantanée sans PC (Web App Safari)'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('https://audiopulse.pages.dev')),
+      findsOneWidget,
+    );
+
     // Tap Android button
     await tester.tap(find.text('Android'));
     await tester.pumpAndSettle();

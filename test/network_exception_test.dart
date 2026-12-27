@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:audiopulse_flutter/services/network/cancel_token.dart';
 import 'package:audiopulse_flutter/services/network/network_exception.dart';
 import 'package:audiopulse_flutter/services/network/network_guard.dart';
 
@@ -122,10 +123,26 @@ void main() {
     });
 
     test('classifies timeouts as transient', () {
+      expect(NetworkGuard.defaultRetryInterval, const Duration(seconds: 1));
       expect(NetworkGuard.isTransient(const NetworkTimeoutException()), isTrue);
       expect(NetworkGuard.isTransient(const NetworkUnavailableException()), isTrue);
       expect(NetworkGuard.isTransient(const InvalidResponseException()), isFalse);
       expect(NetworkGuard.isTransient(const SecurityValidationException()), isFalse);
+    });
+
+    test('waitRetryInterval aborts immediately when CancelToken is cancelled during 1s wait', () async {
+      final token = CancelToken();
+      final sw = Stopwatch()..start();
+      Future<void>.delayed(const Duration(milliseconds: 20), token.cancel);
+
+      await expectLater(
+        () => NetworkGuard.waitRetryInterval(
+          interval: const Duration(seconds: 1),
+          cancelToken: token,
+        ),
+        throwsA(isA<RequestCancelledException>()),
+      );
+      expect(sw.elapsedMilliseconds, lessThan(300));
     });
   });
 }

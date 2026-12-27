@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:audiopulse_flutter/services/fetch/innertube/yt_innertube.dart';
+import 'package:audiopulse_flutter/services/fetch/yt_stream_resolver.dart';
 import 'package:audiopulse_flutter/services/network/network_exception.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -736,6 +737,7 @@ void main() {
       final client = YtInnertubeClient(
         httpClient: mockHttp,
         hostResolver: (_) async => [InternetAddress('142.250.74.206')],
+        retryInterval: const Duration(milliseconds: 5),
       );
 
       final streamInfo = YtStreamInfo(
@@ -761,6 +763,48 @@ void main() {
         'bytes=256-511', // reprend sans repartir de 0 !
         'bytes=512-599',
       ]);
+    });
+
+    test('YouTubeAudioSource (streaming direct) réessaie et reprend à l\'octet exact après coupure réseau', () async {
+      var transientFailed = false;
+      final requestedRanges = <String>[];
+
+      final mockHttp = MockClient((request) async {
+        final range = request.headers['Range']!;
+        requestedRanges.add(range);
+        if (!transientFailed) {
+          transientFailed = true;
+          throw const SocketException('Temporary mobile drop', osError: OSError('ENETUNREACH', 51));
+        }
+        return http.Response.bytes(
+          List<int>.generate(128, (i) => i),
+          206,
+        );
+      });
+
+      final streamInfo = YtStreamInfo(
+        tag: 140,
+        url: Uri.parse('https://rr1---sn.googlevideo.com/videoplayback?itag=140'),
+        container: YtStreamContainer.mp4,
+        totalBytes: 128,
+        bitrateBps: 128000,
+        isAudioOnly: true,
+      );
+
+      final source = YouTubeAudioSource(
+        streamInfo: streamInfo,
+        httpClient: mockHttp,
+        retryInterval: const Duration(milliseconds: 5),
+      );
+
+      final response = await source.request(0, 128);
+      final bytes = <int>[];
+      await for (final chunk in response.stream) {
+        bytes.addAll(chunk);
+      }
+
+      expect(bytes, List<int>.generate(128, (i) => i));
+      expect(requestedRanges, ['bytes=0-127', 'bytes=0-127']);
     });
   });
 }

@@ -221,6 +221,20 @@ void main() {
     await tester.pumpAndSettle();
     expect(provider.isFullPlayerOpen, isFalse);
 
+    // Regression: mid-close AudioProvider notifications (e.g. playback/duration
+    // updates) must NOT bounce FullScreenPlayer back open.
+    provider.setIsFullPlayerOpen(true);
+    await tester.pumpAndSettle();
+    await tester.tap(handleFinder);
+    expect(provider.isFullPlayerOpen, isFalse);
+    await tester.pump(const Duration(milliseconds: 120));
+    provider.notifyListeners();
+    await tester.pump(const Duration(milliseconds: 120));
+    provider.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(provider.isFullPlayerOpen, isFalse);
+    expect(find.byKey(const ValueKey('shared_player_artwork')), findsNothing);
+
     provider.dispose();
   });
 

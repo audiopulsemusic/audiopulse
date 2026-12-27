@@ -1,5 +1,6 @@
-import "dart:io";
 import "package:flutter/foundation.dart";
+import "../../utils/io_shim.dart";
+import "../../utils/platform_env.dart";
 
 /// Lightweight, non-blocking environment integrity and root/jailbreak diagnostics.
 class SecurityCheckService {
@@ -8,9 +9,9 @@ class SecurityCheckService {
   static Future<bool> isCompromisedDevice() async {
     if (kIsWeb) return false;
     try {
-      if (Platform.isAndroid) {
+      if (PlatformEnv.isAndroid) {
         return _checkAndroidRoot();
-      } else if (Platform.isIOS) {
+      } else if (PlatformEnv.isIOS) {
         return _checkIOSJailbreak();
       }
     } catch (e) {
@@ -33,7 +34,7 @@ class SecurityCheckService {
     ];
 
     for (final path in rootPaths) {
-      if (File(path).existsSync()) return true;
+      if (ioFileExistsSync(path)) return true;
     }
     return false;
   }
@@ -49,7 +50,7 @@ class SecurityCheckService {
     ];
 
     for (final path in jailbreakPaths) {
-      if (File(path).existsSync()) return true;
+      if (ioFileExistsSync(path)) return true;
     }
     return false;
   }

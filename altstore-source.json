@@ -21,12 +21,21 @@
       "category": "music",
       "beta": false,
       "screenshotURLs": [],
-      "version": "2.0.3",
-      "versionDate": "2026-12-26",
-      "versionDescription": "Nouveau logo en verre optique calibré iOS/Android, barre de recherche et boutons Bibliothèque en GlassSurface, et UI Kit Web privé.",
-      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.0.3/AudioPulse.ipa",
-      "size": 13654210,
+      "version": "2.1.0",
+      "versionDate": "2026-12-27",
+      "versionDescription": "Web App PWA Safari iOS (hors-ligne SQLite Wasm + Cache Storage + HTTP 206, relais Cloudflare Edge, import/export CSV), Android Auto (browse/recherche vocale/reprise à froid), iOS CarPlay/Now Playing enrichi & correctif réduction lecteur.",
+      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/AudioPulse.ipa",
+      "size": 13766401,
       "versions": [
+        {
+          "version": "2.1.0",
+          "buildVersion": "12",
+          "date": "2026-12-27",
+          "size": 13766401,
+          "sha256": "73051a2ce4c8c049dffa8ad82fdc5b5cad06154496aeaa97712fb6d63b9a9204",
+          "localizedDescription": "Web App PWA Safari iOS (hors-ligne SQLite Wasm + Cache Storage + HTTP 206, relais Cloudflare Edge, import/export CSV), Android Auto (browse/recherche vocale/reprise à froid), iOS CarPlay/Now Playing enrichi & correctif réduction lecteur.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.0/AudioPulse.ipa"
+        },
         {
           "version": "2.0.3",
           "buildVersion": "11",

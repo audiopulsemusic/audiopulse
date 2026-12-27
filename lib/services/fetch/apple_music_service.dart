@@ -1,6 +1,6 @@
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import '../../utils/io_compat.dart';
 
 class AppleMusicService {
   static const MethodChannel _channel = MethodChannel('com.audiopulse/apple_music');

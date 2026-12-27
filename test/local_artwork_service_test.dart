@@ -123,6 +123,11 @@ void main() {
       final artUri = service.resolveArtUri(url);
       expect(artUri?.scheme, 'file');
       expect(artUri?.toFilePath(), results[0]);
+
+      final androidArtUri = service.resolveArtUri(url, useAndroidContentUri: true);
+      expect(androidArtUri?.scheme, 'content');
+      expect(androidArtUri?.authority, LocalArtworkService.androidArtworkAuthority);
+      expect(androidArtUri?.pathSegments.single, startsWith('art_'));
     });
 
     test('rejects non-image payloads without writing corrupt files to disk', () async {

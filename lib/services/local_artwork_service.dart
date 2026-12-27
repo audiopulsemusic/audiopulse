@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -7,9 +6,12 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/track.dart';
+import '../utils/io_compat.dart';
 import 'fetch/yt_utils.dart';
 import 'network/network_guard.dart';
 import 'network/url_security_policy.dart';
+import 'network/web_proxy_config.dart';
+import 'web/web_offline_media_store.dart';
 
 /// Manages atomic local disk storage and offline resolution for album covers
 /// and artist artwork.
@@ -27,6 +29,10 @@ class LocalArtworkService {
 
   static const int maxArtworkBytes = 5 * 1024 * 1024; // 5 MB ceiling
   static const List<String> _supportedExts = ['jpg', 'png', 'webp', 'gif'];
+  static const String androidArtworkAuthority = 'com.audiopulse.app.artwork';
+  static final RegExp _cachedArtworkFilenameRegex = RegExp(
+    r'^art_(?:yt43_)?[0-9a-f]{16}\.(?:jpg|png|webp|gif)$',
+  );
 
   final http.Client _httpClient;
   final Directory? _explicitCoversDir;
@@ -265,14 +271,49 @@ class LocalArtworkService {
     return null;
   }
 
-  /// Resolves the optimal `artUri` (`file://...` when available locally, `https://...` otherwise)
-  /// for Android Auto, notifications, and iOS Lock Screen (`MPNowPlayingInfoCenter`).
-  Uri? resolveArtUri(String urlOrPath, {String? localCoverPath}) {
+  /// Resolves the optimal `artUri` (`content://` on Android for cached covers in
+  /// `covers/`, `file://` on iOS/local paths, or `https://...` otherwise) for
+  /// Android Auto, notifications, and iOS Lock Screen (`MPNowPlayingInfoCenter`).
+  Uri? resolveArtUri(
+    String urlOrPath, {
+    String? localCoverPath,
+    bool? useAndroidContentUri,
+  }) {
+    if (kIsWeb) {
+      if (localCoverPath != null &&
+          localCoverPath.trim().startsWith('/offline-media/')) {
+        return WebProxyConfig.resolveRelative(localCoverPath.trim());
+      }
+      final clean = urlOrPath.trim();
+      if (clean.isEmpty) return null;
+      if (clean.startsWith('/offline-media/')) {
+        return WebProxyConfig.resolveRelative(clean);
+      }
+      final rewritten = WebProxyConfig.rewriteImageUrl(
+        normalizeArtworkUrl(clean),
+      );
+      return Uri.tryParse(rewritten);
+    }
     final localFile = resolveLocalFileSync(
       urlOrPath,
       explicitLocalPath: localCoverPath,
     );
     if (localFile != null) {
+      final preferContentUri = useAndroidContentUri ??
+          (!kIsWeb &&
+              Platform.isAndroid &&
+              _explicitCoversDir == null &&
+              p.basename(p.dirname(localFile.path)) == 'covers');
+      if (preferContentUri) {
+        final basename = p.basename(localFile.path);
+        if (_cachedArtworkFilenameRegex.hasMatch(basename)) {
+          return Uri(
+            scheme: 'content',
+            host: androidArtworkAuthority,
+            pathSegments: <String>[basename],
+          );
+        }
+      }
       return Uri.file(localFile.path);
     }
     final clean = urlOrPath.trim();
@@ -290,11 +331,22 @@ class LocalArtworkService {
     return downloadArtwork(track.coverUrl);
   }
 
-  /// Atomically downloads and persists an image URL to `<ApplicationSupport>/covers/`.
+  /// Atomically downloads and persists an image URL to `<ApplicationSupport>/covers/`
+  /// (or `Cache Storage` on Web PWA for offline playback & Lock Screen artwork).
   Future<String?> downloadArtwork(String rawUrl) async {
-    if (kIsWeb) return null;
     final clean = rawUrl.trim();
     if (clean.isEmpty) return null;
+
+    if (kIsWeb) {
+      if (clean.startsWith('/offline-media/')) return clean;
+      final normalized = normalizeArtworkUrl(clean);
+      if (!UrlSecurityPolicy.isSafePublicHttps(normalized)) return null;
+      final hash = hashArtworkKey(normalized);
+      final proxied = WebProxyConfig.rewriteImageUrl(normalized);
+      final uri = Uri.tryParse(proxied);
+      if (uri == null) return null;
+      return WebOfflineMediaStore.instance.cacheArtwork(hash, uri);
+    }
 
     if (clean.startsWith('/') || clean.startsWith('file://')) {
       return _existingLocalFileSync(clean)?.path;
@@ -456,7 +508,10 @@ class LocalArtworkService {
   Future<void> clearAllCovers() async {
     _hashToLocalPath.clear();
     _isIndexLoaded = true;
-    if (kIsWeb) return;
+    if (kIsWeb) {
+      await WebOfflineMediaStore.instance.clearAll();
+      return;
+    }
     final dir = await _getCoversDirectory();
     if (dir == null || !await dir.exists()) return;
     try {

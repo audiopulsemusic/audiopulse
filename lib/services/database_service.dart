@@ -1,15 +1,16 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:sqflite_common_ffi_web/sqflite_ffi_web.dart';
 import '../models/track.dart';
 import '../models/artist.dart';
 import '../models/album.dart';
 import '../models/playlist.dart';
 import '../models/collection_type.dart';
 import '../data/mock_data.dart';
+import '../utils/io_compat.dart';
 import 'fuzzy_matcher.dart';
 
 /// Persistent single source of truth backed by SQLite.
@@ -75,23 +76,23 @@ class DatabaseService {
   /// in-memory database only when no file-backed location is available (test
   /// environment, or when path_provider fails on a supported platform).
   Future<String> _resolveDatabasePath() async {
+    if (kIsWeb) {
+      return 'audiopulse.db';
+    }
     _setupPlatformFactory();
     try {
-      if (!kIsWeb && (Platform.isMacOS || Platform.isLinux || Platform.isWindows)) {
+      if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
         final supportDir = await getApplicationSupportDirectory();
         if (!await supportDir.exists()) {
           await supportDir.create(recursive: true);
         }
         return p.join(supportDir.path, 'audiopulse.db');
       }
-      if (!kIsWeb) {
-        final defaultPath = await getDatabasesPath();
-        return p.join(defaultPath, 'audiopulse.db');
-      }
+      final defaultPath = await getDatabasesPath();
+      return p.join(defaultPath, 'audiopulse.db');
     } catch (_) {
       return inMemoryDatabasePath;
     }
-    return inMemoryDatabasePath;
   }
 
   /// Opens a database at [path] (or in-memory) at the given [version].
@@ -346,8 +347,11 @@ class DatabaseService {
   static bool _ffiInitialized = false;
 
   DatabaseFactory _resolveFactory() {
+    if (kIsWeb) {
+      return databaseFactoryFfiWeb;
+    }
     _setupPlatformFactory();
-    if (!kIsWeb && (Platform.isMacOS || Platform.isLinux || Platform.isWindows)) {
+    if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
       return databaseFactoryFfi;
     }
     return databaseFactory;
@@ -1086,7 +1090,7 @@ class DatabaseService {
     final clean = artistName.trim().toLowerCase();
     final maps = await db.query(
       'albums',
-      where: 'LOWER(artist) = ? OR (artistId != "" AND artistId = ?)',
+      where: "LOWER(artist) = ? OR (artistId != '' AND artistId = ?)",
       whereArgs: [clean, artistId],
       orderBy: 'releaseYear DESC',
     );
@@ -1250,6 +1254,18 @@ class DatabaseService {
       'search_cache',
       where: 'expiresAt <= ?',
       whereArgs: [DateTime.now().millisecondsSinceEpoch],
+    );
+  }
+
+  Future<void> deleteSearchCacheByTypeAndQuery(
+    String cacheType,
+    String queryText,
+  ) async {
+    final db = await database;
+    await db.delete(
+      'search_cache',
+      where: 'cacheType = ? AND LOWER(queryText) = ?',
+      whereArgs: [cacheType, queryText.trim().toLowerCase()],
     );
   }
 

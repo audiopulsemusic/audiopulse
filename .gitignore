@@ -53,6 +53,7 @@ app.*.map.json
 
 # Local scratch & review notes
 .kilo/
+.wrangler/
 CR_CODE_REVIEW.md
 INVENTAIRE.md
 fix_*.py

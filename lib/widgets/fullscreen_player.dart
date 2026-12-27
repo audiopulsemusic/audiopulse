@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
 import '../models/track.dart';
 import '../services/local_artwork_service.dart';
+import '../utils/file_image_compat.dart';
 import '../theme/app_theme.dart';
 import 'app_network_image.dart';
 import 'album_playlist_stage.dart';
@@ -156,7 +157,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
       _captureRects();
       _transitionController.forward(from: _transitionController.value);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || !_lastIsOpen) return;
         if (_pageController.hasClients && _pageController.offset.abs() > 1.0) {
           _pageController.jumpToPage(0);
         }
@@ -164,13 +165,24 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
       });
     } else {
       _captureRects();
+      _isDraggingDismiss = false;
+      _dragDistance = 0.0;
+      if (_transitionController.isDismissed) {
+        _shouldRender = false;
+      }
       // Ne jamais appeler jumpToPage de façon synchrone pendant build().
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
+        if (!mounted || _lastIsOpen) return;
         if (_pageController.hasClients && _pageController.offset.abs() > 1.0) {
           _pageController.jumpToPage(0);
         }
-        _transitionController.reverse();
+        if (_transitionController.isDismissed) {
+          if (_shouldRender && mounted) {
+            setState(() => _shouldRender = false);
+          }
+        } else {
+          _transitionController.reverse();
+        }
       });
     }
   }
@@ -189,17 +201,30 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
   }
 
   void _closePlayer(AudioProvider audio) {
-    if (!_lastIsOpen) return;
-    _lastIsOpen = false;
+    if (!audio.isFullPlayerOpen &&
+        !_lastIsOpen &&
+        _transitionController.value <= 0.0) {
+      return;
+    }
     _captureRects();
+    _isDraggingDismiss = false;
+    _dragDistance = 0.0;
+    _lastIsOpen = false;
+    // Mettre à jour le provider immédiatement pour éviter qu'un rebuild en
+    // cours d'animation (durée, lecture, couleur) ne ré-ouvre le plein écran.
+    if (audio.isFullPlayerOpen) {
+      audio.setIsFullPlayerOpen(false);
+    }
     if (_pageController.hasClients && _pageController.offset.abs() > 1.0) {
       _pageController.jumpToPage(0);
     }
-    _transitionController.reverse().whenComplete(() {
-      if (mounted && !_lastIsOpen) {
-        audio.setIsFullPlayerOpen(false);
+    if (_transitionController.isDismissed) {
+      if (_shouldRender && mounted) {
+        setState(() => _shouldRender = false);
       }
-    });
+    } else {
+      _transitionController.reverse();
+    }
   }
 
   void _onDismissDragEnd(DragEndDetails details, AudioProvider audio) {
@@ -245,7 +270,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
       return;
     }
     final ImageProvider<Object> baseProvider = localFile != null
-        ? FileImage(localFile)
+        ? createFileImageProvider(localFile.path)
         : NetworkImage(LocalArtworkService.normalizeArtworkUrl(coverUrl));
 
     ColorScheme.fromImageProvider(

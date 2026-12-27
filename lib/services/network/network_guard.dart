@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
 
+import '../../utils/io_compat.dart';
+import '../../utils/io_shim.dart';
 import 'cancel_token.dart';
 import 'network_exception.dart';
 
@@ -15,6 +15,11 @@ import 'network_exception.dart';
 /// a real network stack.
 class NetworkGuard {
   const NetworkGuard._();
+
+  /// Unified fixed interval (1 second) and attempt count across all network,
+  /// stream resolution, and chunked audio playback retries.
+  static const Duration defaultRetryInterval = Duration(seconds: 1);
+  static const int defaultMaxAttempts = 3;
 
   /// True for errors worth retrying: timeouts and transient connectivity
   /// failures. Cancellations, malformed payloads, auth/security rejections,
@@ -31,20 +36,47 @@ class NetworkGuard {
       return error.osError?.errorCode != null || error.message.contains('Connection refused');
     }
     if (error is http.ClientException) {
-      return error.message.toLowerCase().contains('connection')
-          || error.message.toLowerCase().contains('timed out')
-          || error.message.toLowerCase().contains('socket');
+      final msg = error.message.toLowerCase();
+      return msg.contains('connection') ||
+          msg.contains('timed out') ||
+          msg.contains('socket');
+    }
+    if (error is HttpException) {
+      final msg = error.message.toLowerCase();
+      return msg.contains('interrompu') ||
+          msg.contains('interruption') ||
+          msg.contains('connection') ||
+          msg.contains('timed out') ||
+          msg.contains('socket');
     }
     return false;
   }
 
-  /// Runs [operation], retrying up to [maxAttempts] times with exponential
-  /// backoff when [isTransient] reports a retryable error. A non-transient
-  /// failure is rethrown immediately.
+  /// Waits for [interval] (1s by default), aborting immediately (0 ms) if
+  /// [cancelToken] is triggered while waiting.
+  static Future<void> waitRetryInterval({
+    Duration interval = defaultRetryInterval,
+    CancelToken? cancelToken,
+  }) async {
+    cancelToken?.throwIfCancelled();
+    if (cancelToken == null) {
+      await Future<void>.delayed(interval);
+      return;
+    }
+    await Future.any<void>(<Future<void>>[
+      Future<void>.delayed(interval),
+      cancelToken.trigger,
+    ]);
+    cancelToken.throwIfCancelled();
+  }
+
+  /// Runs [operation], retrying up to [maxAttempts] times at a fixed [baseDelay]
+  /// interval (1s by default) when [isTransient] reports a retryable error.
+  /// Non-transient failures and cancellations abort immediately.
   static Future<T> retryWithBackoff<T>({
     required Future<T> Function() operation,
-    int maxAttempts = 3,
-    Duration baseDelay = const Duration(milliseconds: 350),
+    int maxAttempts = defaultMaxAttempts,
+    Duration baseDelay = defaultRetryInterval,
     CancelToken? cancelToken,
   }) async {
     Object? lastError;
@@ -60,7 +92,7 @@ class NetworkGuard {
         }
         lastError = error;
         if (!isTransient(error) || attempt == maxAttempts - 1) rethrow;
-        await Future<void>.delayed(baseDelay * (attempt + 1));
+        await waitRetryInterval(interval: baseDelay, cancelToken: cancelToken);
       }
     }
     // Unreachable: the final attempt always rethrows.
@@ -145,16 +177,9 @@ class NetworkGuard {
   }
 
   /// Décode des octets UTF-8 JSON en objet Map en basculant automatiquement sur
-  /// un isolate secondaire au-delà de 64 Ko pour préserver le thread UI.
-  static Future<Map<String, dynamic>> decodeJsonMapBytes(List<int> bytes) async {
-    final Object? decoded = bytes.length > 65536
-        ? await Isolate.run<Object?>(() => jsonDecode(utf8.decode(bytes)))
-        : jsonDecode(utf8.decode(bytes));
-    if (decoded is! Map<String, dynamic>) {
-      throw const InvalidResponseException('Réponse JSON inattendue (objet attendu).');
-    }
-    return decoded;
-  }
+  /// un isolate secondaire au-delà de 64 Ko sur natif (décodage direct sur Web).
+  static Future<Map<String, dynamic>> decodeJsonMapBytes(List<int> bytes) =>
+      ioDecodeJsonMapBytes(bytes);
 
   /// Sends a GET without automatic redirects and validates every destination.
   static Future<http.StreamedResponse> getWithRedirects({

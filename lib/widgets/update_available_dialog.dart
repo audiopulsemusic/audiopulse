@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -10,6 +8,7 @@ import '../services/android_apk_installer.dart';
 import '../services/app_update_service.dart';
 import '../services/network/cancel_token.dart';
 import '../theme/app_theme.dart';
+import '../utils/platform_env.dart';
 
 enum _UpdateDialogPhase {
   idle,
@@ -81,9 +80,8 @@ class _UpdateAvailableDialogState extends State<UpdateAvailableDialog>
   bool _hasAltStore = false;
 
   AppUpdateService get _service => widget.updateService ?? AppUpdateService.instance;
-  bool get _isAndroid =>
-      widget.isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
-  bool get _isIos => widget.isIosOverride ?? (!kIsWeb && Platform.isIOS);
+  bool get _isAndroid => widget.isAndroidOverride ?? PlatformEnv.isAndroid;
+  bool get _isIos => widget.isIosOverride ?? PlatformEnv.isIOS;
   bool get _supportsInAppApk => _isAndroid && widget.updateInfo.isApkAsset;
 
   @override

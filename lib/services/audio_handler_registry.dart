@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
@@ -21,12 +23,13 @@ Future<void> initAudioService(AudioPlayer player) async {
       androidNotificationOngoing: true,
       androidStopForegroundOnPause: true,
       androidShowNotificationBadge: true,
-      androidNotificationIcon: 'mipmap/ic_launcher',
+      androidNotificationIcon: 'drawable/ic_stat_audiopulse',
+      notificationColor: Color(0xFF18181B),
       preloadArtwork: true,
       androidBrowsableRootExtras: <String, dynamic>{
         AudioPulseHandler.contentStyleSupportedKey: true,
         AudioPulseHandler.contentStyleBrowsableHintKey:
-            AudioPulseHandler.contentStyleListItem,
+            AudioPulseHandler.contentStyleCategoryListItem,
         AudioPulseHandler.contentStylePlayableHintKey:
             AudioPulseHandler.contentStyleListItem,
         AudioPulseHandler.searchSupportedKey: true,

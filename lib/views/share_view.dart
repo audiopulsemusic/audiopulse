@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -11,12 +9,16 @@ import '../models/app_view.dart';
 import '../providers/audio_provider.dart';
 import '../services/app_update_service.dart';
 import '../services/network/url_security_policy.dart';
+import '../services/network/web_proxy_config.dart';
+import '../services/web/web_pwa_env.dart';
 import '../theme/app_theme.dart';
+import '../utils/io_compat.dart';
+import '../utils/platform_env.dart';
 import '../widgets/view_hero_banner.dart';
 
 enum SharePlatform { ios, android }
 
-enum IosShareMode { sideStore, altStore, ipaDirect }
+enum IosShareMode { sideStore, altStore, webPwa, ipaDirect }
 
 class ShareView extends StatefulWidget {
   const ShareView({super.key});
@@ -42,7 +44,8 @@ class _ShareViewState extends State<ShareView> {
 
   bool _wasActive = false;
 
-  bool get _isMobilePlatform => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  bool get _isMobilePlatform =>
+      !PlatformEnv.isWeb && (Platform.isAndroid || Platform.isIOS);
 
   @override
   void initState() {
@@ -138,6 +141,14 @@ class _ShareViewState extends State<ShareView> {
     super.dispose();
   }
 
+  String get _pwaUrl {
+    final origin = WebPwaEnv.currentOriginUrl;
+    if (origin.isNotEmpty && UrlSecurityPolicy.isSafePublicHttps(origin)) {
+      return origin;
+    }
+    return WebProxyConfig.defaultPwaUrl;
+  }
+
   String get _currentUrl {
     if (_selectedPlatform == SharePlatform.android) return _androidUrl;
     switch (_iosShareMode) {
@@ -145,6 +156,8 @@ class _ShareViewState extends State<ShareView> {
         return AppUpdateService.buildSideStoreAddSourceUri().toString();
       case IosShareMode.altStore:
         return AppUpdateService.buildAltStoreAddSourceUri().toString();
+      case IosShareMode.webPwa:
+        return _pwaUrl;
       case IosShareMode.ipaDirect:
         return _iosUrl;
     }
@@ -152,7 +165,8 @@ class _ShareViewState extends State<ShareView> {
 
   String get _copyableUrl {
     if (_selectedPlatform == SharePlatform.ios &&
-        _iosShareMode != IosShareMode.ipaDirect) {
+        (_iosShareMode == IosShareMode.sideStore ||
+            _iosShareMode == IosShareMode.altStore)) {
       return AppUpdateService.altStoreSourceUri.toString();
     }
     return _currentUrl;
@@ -163,9 +177,12 @@ class _ShareViewState extends State<ShareView> {
     if (!mounted) return;
     final label = _selectedPlatform == SharePlatform.android
         ? 'Lien Android copié dans le presse-papier !'
-        : (_iosShareMode == IosShareMode.ipaDirect
-            ? 'Lien .ipa iOS copié dans le presse-papier !'
-            : 'URL de la source SideStore/AltStore copiée !');
+        : switch (_iosShareMode) {
+            IosShareMode.ipaDirect => 'Lien .ipa iOS copié dans le presse-papier !',
+            IosShareMode.webPwa => 'Lien Web App (PWA) copié dans le presse-papier !',
+            IosShareMode.sideStore || IosShareMode.altStore =>
+              'URL de la source SideStore/AltStore copiée !',
+          };
     AppTheme.showToast(context, label);
   }
 
@@ -548,6 +565,11 @@ class _ShareViewState extends State<ShareView> {
         ),
         const SizedBox(width: 8),
         _buildIosModeChip(
+          mode: IosShareMode.webPwa,
+          label: 'Web App',
+        ),
+        const SizedBox(width: 8),
+        _buildIosModeChip(
           mode: IosShareMode.ipaDirect,
           label: 'Fichier .ipa',
         ),
@@ -627,6 +649,11 @@ class _ShareViewState extends State<ShareView> {
           steps = '1. Prérequis : AltStore doit déjà être installé sur l\'iPhone (sinon utilisez « Fichier .ipa »).\n'
               '2. Scannez ce QR code avec l\'appareil photo : touchez « Ouvrir dans AltStore » pour ajouter la source.\n'
               '3. Installez Audio Pulse en 1 tap — les mises à jour apparaîtront dans AltStore.';
+        case IosShareMode.webPwa:
+          title = 'Installation instantanée sans PC (Web App Safari)';
+          steps = '1. Scannez ce QR code avec l\'appareil photo de l\'iPhone pour ouvrir Safari.\n'
+              '2. Touchez le bouton Partager en bas de l\'écran puis « Sur l\'écran d\'accueil ».\n'
+              '3. Ouvrez Audio Pulse depuis l\'icône : plein écran OLED, hors-ligne et zéro expiration.';
         case IosShareMode.ipaDirect:
           title = 'Installation manuelle (.ipa / Sideloadly)';
           steps = '1. Scannez ce QR code pour télécharger AudioPulse.ipa dans Fichiers (ou copiez le lien vers un Mac/PC).\n'

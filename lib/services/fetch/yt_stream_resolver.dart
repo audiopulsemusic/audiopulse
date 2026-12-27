@@ -4,7 +4,6 @@
 
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -12,11 +11,15 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../../models/track.dart';
+import '../../utils/io_compat.dart';
+import '../../utils/platform_env.dart';
 import '../database_service.dart';
 import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import '../network/url_security_policy.dart';
+import '../network/web_proxy_config.dart';
+import '../web/web_offline_media_store.dart';
 import 'innertube/yt_innertube.dart';
 import 'yt_utils.dart';
 
@@ -25,7 +28,9 @@ import 'yt_utils.dart';
 class YouTubeAudioSource extends StreamAudioSource {
   final YtStreamInfo streamInfo;
   final http.Client httpClient;
+  final Duration retryInterval;
   static const int maxRangeChunkBytes = 256 * 1024;
+  static const int maxChunkRetries = NetworkGuard.defaultMaxAttempts;
 
   @visibleForTesting
   static ({int start, int endExclusive}) calculateRange(
@@ -48,6 +53,7 @@ class YouTubeAudioSource extends StreamAudioSource {
   Stream<List<int>> _createChunkedStream(int start, int endExclusive) async* {
     final totalSize = streamInfo.totalBytes;
     var cursor = start;
+    var chunkRetries = 0;
 
     while (cursor < endExclusive) {
       final subRange = calculateRange(cursor, endExclusive, totalSize);
@@ -57,56 +63,82 @@ class YouTubeAudioSource extends StreamAudioSource {
         ..headers['User-Agent'] = BrowserHttpClient.userAgentFor(streamInfo.url)
         ..headers['Accept'] = '*/*';
 
-      final http.StreamedResponse response;
       try {
-        response = await httpClient.send(request).timeout(const Duration(seconds: 20));
-      } catch (e) {
-        if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ Exception réseau: $e');
-        throw HttpException('Impossible de récupérer le flux audio YouTube: $e', uri: streamInfo.url);
-      }
-
-      if (kDebugMode && cursor == start) {
-        debugPrint('━━━━━━━━━━━━━━━━ [YOUTUBE HTTP RESPONSE] ━━━━━━━━━━━━━━━━');
-        debugPrint('Request Range: bytes=${subRange.start}-${subRange.endExclusive - 1}');
-        debugPrint('Status: ${response.statusCode}');
-        response.headers.forEach((key, value) {
-          debugPrint('  $key: $value');
-        });
-        debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-      }
-
-      if (response.statusCode != 206 && response.statusCode != 200) {
-        await response.stream.drain<void>().catchError((_) {});
-        throw HttpException(
-          'Erreur HTTP ${response.statusCode} lors de la lecture du flux YouTube',
-          uri: streamInfo.url,
-        );
-      }
-
-      var receivedInSubRange = 0;
-      try {
-        await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
-          receivedInSubRange += chunk.length;
-          yield chunk;
+        final http.StreamedResponse response;
+        try {
+          response = await httpClient.send(request).timeout(const Duration(seconds: 20));
+        } on TimeoutException {
+          throw const NetworkTimeoutException();
+        } on SocketException catch (e) {
+          throw NetworkUnavailableException(e.message);
+        } on http.ClientException catch (e) {
+          throw NetworkUnavailableException(e.message);
         }
-      } catch (e) {
-        if (kDebugMode) debugPrint('[YouTubeAudioSource] ❌ Interruption du flux par YouTube: $e');
-        throw HttpException('Interruption du flux audio YouTube: $e', uri: streamInfo.url);
-      }
 
-      if (receivedInSubRange <= 0) {
+        if (kDebugMode && cursor == start && chunkRetries == 0) {
+          debugPrint('━━━━━━━━━━━━━━━━ [YOUTUBE HTTP RESPONSE] ━━━━━━━━━━━━━━━━');
+          debugPrint('Request Range: bytes=${subRange.start}-${subRange.endExclusive - 1}');
+          debugPrint('Status: ${response.statusCode}');
+          response.headers.forEach((key, value) {
+            debugPrint('  $key: $value');
+          });
+          debugPrint('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+        }
+
+        if (response.statusCode != 206 && response.statusCode != 200) {
+          await response.stream.drain<void>().catchError((_) {});
+          throw HttpException(
+            'Erreur HTTP ${response.statusCode} lors de la lecture du flux YouTube',
+            uri: streamInfo.url,
+          );
+        }
+
+        var receivedInSubRange = 0;
+        try {
+          await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
+            receivedInSubRange += chunk.length;
+            cursor += chunk.length;
+            yield chunk;
+          }
+        } on TimeoutException {
+          throw const NetworkTimeoutException();
+        } on SocketException catch (e) {
+          throw NetworkUnavailableException(e.message);
+        } on http.ClientException catch (e) {
+          throw NetworkUnavailableException(e.message);
+        }
+
+        if (receivedInSubRange <= 0) {
+          throw HttpException(
+            'Flux audio YouTube interrompu prématurément à l\'octet $cursor',
+            uri: streamInfo.url,
+          );
+        }
+        chunkRetries = 0;
+      } catch (e) {
+        if (NetworkGuard.isTransient(e) && chunkRetries < maxChunkRetries) {
+          chunkRetries++;
+          if (kDebugMode) {
+            debugPrint(
+              '[YouTubeAudioSource] 🔄 Retry bloc ($chunkRetries/$maxChunkRetries) dans ${retryInterval.inMilliseconds}ms à l\'octet $cursor ($e)',
+            );
+          }
+          await Future<void>.delayed(retryInterval);
+          continue;
+        }
+        if (e is HttpException) rethrow;
         throw HttpException(
-          'Flux audio YouTube interrompu prématurément à l\'octet $cursor',
+          'Impossible de récupérer le flux audio YouTube: $e',
           uri: streamInfo.url,
         );
       }
-      cursor += receivedInSubRange;
     }
   }
 
   YouTubeAudioSource({
     required this.streamInfo,
     required this.httpClient,
+    this.retryInterval = NetworkGuard.defaultRetryInterval,
     super.tag,
   });
 
@@ -334,7 +366,7 @@ class YtStreamResolver {
     _streamInfoInFlight.clear();
   }
 
-  void _evictCachedStream(String videoId) {
+  void evictCachedStream(String videoId) {
     _resolvedStreamUrls.remove(videoId);
     _resolvedStreamTimes.remove(videoId);
     _streamInfoCache.remove(videoId);
@@ -609,6 +641,43 @@ class YtStreamResolver {
     void Function(int bitrate)? onBitrateResolved,
     CancelToken? cancelToken,
   }) async {
+    if (kIsWeb) {
+      // 1. Priorité absolue au cache hors-ligne PWA (`/offline-media/tracks/<id>.m4a` servi en HTTP 206)
+      if ((track.isDownloaded &&
+              track.localFilePath != null &&
+              track.localFilePath!.startsWith('/offline-media/')) ||
+          await WebOfflineMediaStore.instance.hasOfflineTrack(track.id)) {
+        if (track.bitrate > 0) onBitrateResolved?.call(track.bitrate);
+        return AudioSource.uri(
+          WebProxyConfig.resolveRelative(WebProxyConfig.offlineTrackPath(track.id)),
+          tag: tag,
+        );
+      }
+
+      // 2. Flux HTTP direct non-YouTube
+      final rawUrl = track.audioUrl.trim();
+      if ((rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) &&
+          !rawUrl.contains('googlevideo.com') &&
+          isSafeStreamUrl(rawUrl)) {
+        if (track.bitrate > 0) onBitrateResolved?.call(track.bitrate);
+        return AudioSource.uri(Uri.parse(rawUrl), tag: tag);
+      }
+
+      // 3. Flux progressif Same-Origin via Edge Relay (`/api/stream?v=...`, Range 206 natif Safari)
+      if (cancelToken?.isCancelled == true) return null;
+      final videoId = await resolveVideoId(track, cancelToken: cancelToken);
+      if (cancelToken?.isCancelled == true || videoId == null || videoId.isEmpty) {
+        return null;
+      }
+      final streamUri = WebProxyConfig.streamUri(
+        videoId,
+        preferMp4: PlatformEnv.prefersAppleAudio,
+      );
+      if (streamUri == null) return null;
+      onBitrateResolved?.call(128);
+      return AudioSource.uri(streamUri, tag: tag);
+    }
+
     // 1. Priorité absolue au fichier local téléchargé (0ms, 100% hors-ligne)
     if (track.isDownloaded && track.localFilePath != null) {
       final cleanPath = track.localFilePath!.startsWith('file://')
@@ -767,6 +836,19 @@ class YtStreamResolver {
     void Function(int bitrate)? onBitrateResolved,
     @visibleForTesting Directory? downloadsDir,
   }) async {
+    if (kIsWeb) {
+      final videoId = await resolveVideoId(track);
+      if (videoId == null || videoId.isEmpty) return null;
+      final streamUri = WebProxyConfig.streamUri(videoId, preferMp4: true);
+      if (streamUri == null) return null;
+      onBitrateResolved?.call(128);
+      return WebOfflineMediaStore.instance.downloadTrackAudio(
+        track.id,
+        streamUri,
+        onProgress: onProgress,
+      );
+    }
+
     if (!_activeTrackDownloads.add(track.id)) {
       if (kDebugMode) debugPrint('[StreamResolver] Téléchargement déjà en cours pour "${track.title}" — ignoré.');
       return null;
@@ -950,7 +1032,7 @@ class YtStreamResolver {
                 if (candidate.clientId.isNotEmpty) {
                   _ytClient.healthTracker.recordFailure(candidate.clientId);
                 }
-                _evictCachedStream(videoId);
+                evictCachedStream(videoId);
                 break;
               }
             }

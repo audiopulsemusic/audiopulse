@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show ProcessInfo;
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -8,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../models/track.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
+import '../utils/io_shim.dart';
 import 'app_network_image.dart';
 import 'bottom_nav.dart';
 
@@ -163,7 +163,7 @@ class _RamUsagePillState extends State<_RamUsagePill>
   void _sampleRam() {
     if (kIsWeb) return;
     try {
-      final bytes = ProcessInfo.currentRss;
+      final bytes = ioCurrentRssBytes();
       final formatted = bytes > 0 ? _formatBytes(bytes) : '';
       // Ne déclenche setState (et le repaint du BackdropFilter) que si la valeur affichée change réellement
       if (mounted && formatted != _formattedRss) {

@@ -2,11 +2,13 @@
     "name": "Audio Pulse",
     "short_name": "Audio Pulse",
     "start_url": ".",
+    "scope": ".",
     "display": "standalone",
-    "background_color": "#08080A",
-    "theme_color": "#08080A",
-    "description": "A new Flutter project.",
+    "background_color": "#000000",
+    "theme_color": "#000000",
+    "description": "Lecteur audio Hi-Fi OLED avec mode hors-ligne et playlists.",
     "orientation": "portrait-primary",
+    "categories": ["music", "entertainment"],
     "prefer_related_applications": false,
     "icons": [
         {

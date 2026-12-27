@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +6,7 @@ import '../models/artist.dart';
 import '../models/track.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
+import '../utils/platform_env.dart';
 import 'album_playlist_stage.dart';
 import 'app_network_image.dart';
 import 'track_metadata_badges.dart';
@@ -29,7 +28,7 @@ class TrackActionsModal {
     Track track, {
     Offset? tapPosition,
   }) async {
-    final isDesktop = !kIsWeb && (Platform.isMacOS || Platform.isWindows || Platform.isLinux);
+    final isDesktop = PlatformEnv.isDesktopNative;
 
     if (isDesktop && tapPosition != null) {
       await _showDesktopMenu(context, track, tapPosition);
@@ -487,16 +486,22 @@ class TrackActionsModal {
         break;
 
       case 'go_artist':
-        final artistObj = Artist(
-          id: track.artistId.isNotEmpty ? track.artistId : track.artist,
-          name: track.artist,
-          avatarUrl: track.artistAvatarUrl,
-          bannerUrl: '',
-          bio: 'Artiste Officiel',
-          tracks: const [],
-          albums: const [],
-        );
-        audio.selectArtistAndNavigate(artistObj);
+        if (track.source == 'youtube') {
+          audio.resolveUnofficialTrackForNavigation(track).then((artistObj) {
+            audio.selectArtistAndNavigate(artistObj);
+          });
+        } else {
+          final artistObj = Artist(
+            id: track.artistId.isNotEmpty ? track.artistId : track.artist,
+            name: track.artist,
+            avatarUrl: track.artistAvatarUrl,
+            bannerUrl: '',
+            bio: 'Artiste Officiel',
+            tracks: const [],
+            albums: const [],
+          );
+          audio.selectArtistAndNavigate(artistObj);
+        }
         break;
 
       case 'go_album':
@@ -517,7 +522,7 @@ class TrackActionsModal {
   /// Boîte de dialogue présentant les détails techniques et la qualité audio du morceau
   static void _showTrackInfoDialog(BuildContext context, Track track) {
     final durationStr = AppTheme.formatDuration(track.duration);
-    final isApple = !kIsWeb && (Platform.isMacOS || Platform.isIOS);
+    final isApple = PlatformEnv.prefersAppleAudio;
     final tier = track.qualityTier;
     final formatAndContainer = _describeAudioFormatAndContainer(track, isApple: isApple);
 

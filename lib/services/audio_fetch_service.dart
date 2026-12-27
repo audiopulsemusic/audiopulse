@@ -48,6 +48,7 @@ class AudioFetchService {
         client: sharedClient,
         innertubeService: sharedInnertube,
         httpClient: sharedBrowser,
+        ytInnertubeClient: YtInnertubeClient(httpClient: sharedBrowser),
       ),
     );
   }
@@ -211,6 +212,32 @@ class AudioFetchService {
     String artistId = '',
   }) =>
       _searchService.findMatchingReleaseTrack(firstTrack, cleanQuery: cleanQuery, artistId: artistId);
+
+  Future<
+    ({
+      Artist officialArtist,
+      String uploaderChannelId,
+      List<Album> candidateAlbums,
+    })?
+  > resolveUnofficialTrackToOfficialArtistAndAlbums(
+    Track track, {
+    CancelToken? cancelToken,
+  }) =>
+      _searchService.resolveUnofficialTrackToOfficialArtistAndAlbums(
+        track,
+        cancelToken: cancelToken,
+      );
+
+  Future<void> invalidateArtistDiscographyCache(
+    String artistName, {
+    String artistId = '',
+  }) async {
+    _innertubeService.invalidateArtistDiscographyCache(artistName);
+    await DatabaseService.instance.deleteSearchCacheByTypeAndQuery(
+      'youtube_discography',
+      artistName,
+    );
+  }
 
   // --- Stream Resolution & Download Delegations ---
 

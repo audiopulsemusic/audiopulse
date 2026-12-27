@@ -1,9 +1,10 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import '../models/track.dart';
+import '../utils/io_shim.dart';
+import '../utils/platform_env.dart';
 import 'local_artwork_service.dart';
 
 /// Clean, standard just_audio player service with granular telemetry logs
@@ -110,7 +111,7 @@ class AudioPlayerService {
       throw FormatException('URL de flux audio non résolue ou invalide: $audioSourceUrl');
     }
 
-    final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+    final isMobile = PlatformEnv.isMobileNative;
     if (!isMobile && (audioSourceUrl.startsWith('http://') || audioSourceUrl.startsWith('https://'))) {
       await _player.setUrl(audioSourceUrl);
     } else {
@@ -122,9 +123,8 @@ class AudioPlayerService {
         final cleanPath = audioSourceUrl.startsWith('file://')
             ? audioSourceUrl.replaceFirst('file://', '')
             : audioSourceUrl;
-        final file = File(cleanPath);
-        if (!file.existsSync() || file.lengthSync() == 0) {
-          throw FileSystemException('Fichier audio local introuvable ou vide', cleanPath);
+        if (!ioFileExistsSync(cleanPath)) {
+          throw ioCreateFileSystemException('Fichier audio local introuvable ou vide', cleanPath);
         }
         source = AudioSource.file(cleanPath, tag: sourceTag);
       }

@@ -1,8 +1,7 @@
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../theme/app_theme.dart';
+import '../utils/platform_env.dart';
 
 class OnboardingView extends StatefulWidget {
   final Function(bool) onComplete;
@@ -113,7 +112,7 @@ class _OnboardingViewState extends State<OnboardingView> {
 
   @override
   Widget build(BuildContext context) {
-    final showAppleMusicButton = !kIsWeb && (Platform.isMacOS || Platform.isIOS);
+    final showAppleMusicButton = PlatformEnv.isAppleNative;
 
     return Scaffold(
       backgroundColor: AppTheme.background,
@@ -252,7 +251,7 @@ class _OnboardingViewState extends State<OnboardingView> {
                                   ),
                                 ),
                               ],
-                            ] else if (!kIsWeb && widget.onCompleteWithCsv != null) ...[
+                            ] else if (widget.onCompleteWithCsv != null) ...[
                               const SizedBox(height: 12),
                               OutlinedButton.icon(
                                 onPressed: widget.onCompleteWithCsv,

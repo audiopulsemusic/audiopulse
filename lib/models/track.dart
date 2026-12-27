@@ -48,6 +48,7 @@ class Track {
   final String source; // 'music' (InnerTube YTM) or 'youtube' (YouTube Video)
   final int bitrate; // in kbps (e.g. 96, 130, 160)
   final String artistAvatarUrl;
+  final String uploaderChannelId;
 
   int get displayBitrate => bitrate;
   AudioQualityTier get qualityTier => AudioQualityTier.fromBitrate(bitrate);
@@ -80,6 +81,7 @@ class Track {
     this.source = 'music',
     this.bitrate = 0,
     this.artistAvatarUrl = '',
+    this.uploaderChannelId = '',
   });
 
   Track copyWith({
@@ -106,6 +108,7 @@ class Track {
     String? source,
     int? bitrate,
     String? artistAvatarUrl,
+    String? uploaderChannelId,
   }) {
     return Track(
       id: id ?? this.id,
@@ -129,6 +132,7 @@ class Track {
       source: source ?? this.source,
       bitrate: bitrate ?? this.bitrate,
       artistAvatarUrl: artistAvatarUrl ?? this.artistAvatarUrl,
+      uploaderChannelId: uploaderChannelId ?? this.uploaderChannelId,
     );
   }
 
@@ -155,6 +159,7 @@ class Track {
       source: json['source'] as String? ?? 'music',
       bitrate: (json['bitrate'] as num?)?.toInt() ?? 0,
       artistAvatarUrl: json['artistAvatarUrl'] as String? ?? '',
+      uploaderChannelId: json['uploaderChannelId'] as String? ?? '',
     );
   }
 
@@ -181,6 +186,7 @@ class Track {
       'source': source,
       'bitrate': bitrate,
       'artistAvatarUrl': artistAvatarUrl,
+      if (uploaderChannelId.isNotEmpty) 'uploaderChannelId': uploaderChannelId,
     };
   }
 }

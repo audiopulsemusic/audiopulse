@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 import '../models/album.dart';
 import '../providers/audio_provider.dart';
 import '../theme/app_theme.dart';
-import '../theme/scroll_light_physics.dart';
 import '../views/search/artist_group_widgets.dart';
 import '../views/search/search_skeletons.dart';
 import '../views/share_view.dart';
@@ -641,9 +640,9 @@ class _UiKitSurfacesSectionState extends State<UiKitSurfacesSection> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         UiKitSectionCard(
-          title: 'GlassSurface & ScrollLightPhysics',
+          title: 'GlassSurface (Verre optique pur)',
           subtitle:
-              'Verre poli transparent avec flou optique, biseau spéculaire et dispersion lumineuse réactive au défilement.',
+              'Verre poli transparent avec flou optique réel (`BackdropFilter`), dégradé vertical et liseré spéculaire supérieur statique.',
           sourceFile: 'lib/widgets/glass_surface.dart',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -740,53 +739,21 @@ class _UiKitSurfacesSectionState extends State<UiKitSurfacesSection> {
                             horizontal: 18,
                             vertical: 16,
                           ),
-                          child: Row(
+                          child: const Row(
                             children: [
-                              const Icon(
+                              Icon(
                                 LucideIcons.sparkles,
                                 size: 18,
                                 color: AppTheme.textPrimary,
                               ),
-                              const SizedBox(width: 12),
-                              const Expanded(
+                              SizedBox(width: 12),
+                              Expanded(
                                 child: Text(
-                                  'Surface GlassSurface (faites défiler la page pour animer la dispersion lumineuse)',
+                                  'Surface GlassSurface — floute uniquement le contenu réellement présent derrière',
                                   style: TextStyle(
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w600,
                                     color: AppTheme.textPrimary,
-                                  ),
-                                ),
-                              ),
-                              ElevatedButton(
-                                onPressed: () {
-                                  ScrollLightPhysics.instance.handleScrollNotification(
-                                    ScrollUpdateNotification(
-                                      metrics: FixedScrollMetrics(
-                                        minScrollExtent: 0,
-                                        maxScrollExtent: 1000,
-                                        pixels: ScrollLightPhysics.instance.offset + 120,
-                                        viewportDimension: 600,
-                                        axisDirection: AxisDirection.down,
-                                        devicePixelRatio: 1.0,
-                                      ),
-                                      context: context,
-                                      scrollDelta: 36,
-                                    ),
-                                  );
-                                },
-                                style: AppTheme.primaryCtaStyle(
-                                  borderRadius: 10,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 8,
-                                  ),
-                                ),
-                                child: const Text(
-                                  'Impulsion',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
                               ),

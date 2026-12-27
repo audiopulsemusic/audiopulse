@@ -4,7 +4,6 @@ import 'package:provider/provider.dart';
 
 import 'providers/audio_provider.dart';
 import 'theme/app_theme.dart';
-import 'theme/scroll_light_physics.dart';
 import 'uikit/uikit_audio_provider.dart';
 import 'uikit/uikit_sections.dart';
 import 'widgets/fullscreen_player.dart';
@@ -131,28 +130,25 @@ class _UiKitShellState extends State<_UiKitShell> {
                     children: [
                       if (isWide) _buildSidebar(),
                       Expanded(
-                        child: NotificationListener<ScrollNotification>(
-                          onNotification:
-                              ScrollLightPhysics.instance.handleScrollNotification,
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 48),
-                            child: Center(
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 220),
-                                curve: Curves.easeOutCubic,
-                                width: _mobilePreviewFrame ? 390 : 920,
-                                decoration: _mobilePreviewFrame
-                                    ? BoxDecoration(
-                                        color: AppTheme.background,
-                                        borderRadius: BorderRadius.circular(32),
-                                        border: Border.all(
-                                          color: AppTheme.borderMedium,
-                                          width: 1.5,
-                                        ),
-                                        boxShadow: const [
-                                          BoxShadow(
-                                            color: Color(0xAA000000),
-                                            blurRadius: 36,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(20, 16, 20, 48),
+                          child: Center(
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              width: _mobilePreviewFrame ? 390 : 920,
+                              decoration: _mobilePreviewFrame
+                                  ? BoxDecoration(
+                                      color: AppTheme.background,
+                                      borderRadius: BorderRadius.circular(32),
+                                      border: Border.all(
+                                        color: AppTheme.borderMedium,
+                                        width: 1.5,
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Color(0xAA000000),
+                                          blurRadius: 36,
                                           ),
                                         ],
                                       )
@@ -208,7 +204,6 @@ class _UiKitShellState extends State<_UiKitShell> {
                             ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),

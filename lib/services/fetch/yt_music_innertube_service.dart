@@ -1,14 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../../models/album.dart';
+import '../../models/collection_type.dart';
+import '../../utils/io_compat.dart';
 import '../database_service.dart';
 import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
+import '../network/web_proxy_config.dart';
 import 'yt_utils.dart';
 
 /// Specialized service for YouTube Music InnerTube API requests (Official Artists, Albums, Discographies)
@@ -33,6 +35,13 @@ class YtMusicInnertubeService {
     _artistDiscographyCache.clear();
   }
 
+  void invalidateArtistDiscographyCache(String artistName) {
+    final clean = artistName.trim().toLowerCase();
+    if (clean.isNotEmpty) {
+      _artistDiscographyCache.remove(clean);
+    }
+  }
+
   static const Map<String, String> _ytHeaders = {
     'Content-Type': 'application/json',
     'X-YouTube-Client-Name': '67',
@@ -49,10 +58,22 @@ class YtMusicInnertubeService {
     CancelToken? cancelToken,
   }) async {
     try {
+      final rawUri = Uri.parse('https://music.youtube.com$path');
+      final rewritten =
+          WebProxyConfig.rewriteInnertubeRequest(rawUri, _ytHeaders);
+      final effectiveHeaders = kIsWeb
+          ? <String, String>{
+              'Content-Type': _ytHeaders['Content-Type']!,
+              'X-YouTube-Client-Name': _ytHeaders['X-YouTube-Client-Name']!,
+              'X-YouTube-Client-Version':
+                  _ytHeaders['X-YouTube-Client-Version']!,
+              ...rewritten.extraHeaders,
+            }
+          : _ytHeaders;
       final res = await NetworkGuard.postAbortable(
         _httpClient,
-        Uri.parse('https://music.youtube.com$path'),
-        headers: _ytHeaders,
+        rewritten.uri,
+        headers: effectiveHeaders,
         body: body,
         cancelToken: cancelToken,
         timeout: timeout,
@@ -565,9 +586,12 @@ class YtMusicInnertubeService {
           artistId: artistBrowseId ?? '',
         );
         for (final loc in localAlbums) {
+          final isPromotedUnofficialAlbum = loc.id.startsWith('PL') &&
+              loc.collectionType == CollectionType.album &&
+              !loc.genre.toLowerCase().contains('playlist');
           final isGhostOrSynthetic = loc.id.startsWith('local_alb_') ||
               loc.id.startsWith('album_') ||
-              loc.id.startsWith('PL') ||
+              (!isPromotedUnofficialAlbum && loc.id.startsWith('PL')) ||
               loc.id.startsWith('VL');
           final isPlaylist = loc.genre.toLowerCase().contains('playlist');
           final titleKey = loc.title.trim().toLowerCase();

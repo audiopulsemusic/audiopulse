@@ -1,15 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../../../utils/io_compat.dart';
 import '../../network/cancel_token.dart';
 import '../../network/network_exception.dart';
 import '../../network/network_guard.dart';
 import '../../network/url_security_policy.dart';
+import '../../network/web_proxy_config.dart';
 import '../yt_utils.dart';
 import 'yt_client_health_tracker.dart';
 import 'yt_client_profiles.dart';
@@ -34,6 +35,7 @@ class YtInnertubeClient {
   final bool _ownsHttpClient;
   final YtClientHealthTracker healthTracker;
   final HostResolver _hostResolver;
+  final Duration retryInterval;
 
   final Map<String, ({String token, DateTime fetchedAt})>
       _visitorDataByProfile = {};
@@ -42,6 +44,7 @@ class YtInnertubeClient {
     http.Client? httpClient,
     YtClientHealthTracker? healthTracker,
     HostResolver hostResolver = InternetAddress.lookup,
+    this.retryInterval = NetworkGuard.defaultRetryInterval,
   })  : _httpClient = httpClient ?? http.Client(),
         _ownsHttpClient = httpClient == null,
         healthTracker = healthTracker ?? YtClientHealthTracker(),
@@ -194,7 +197,7 @@ class YtInnertubeClient {
     var dnsValidatedForOrigin = false;
     var cursor = start;
     var chunkRetries = 0;
-    const maxChunkRetries = 3;
+    const maxChunkRetries = NetworkGuard.defaultMaxAttempts;
     final userAgent = _userAgentForStream(streamInfo);
 
     while (cursor < targetEnd) {
@@ -246,7 +249,7 @@ class YtInnertubeClient {
       } catch (e) {
         if (NetworkGuard.isTransient(e) && chunkRetries < maxChunkRetries) {
           chunkRetries++;
-          await Future<void>.delayed(Duration(milliseconds: 350 * chunkRetries));
+          await Future<void>.delayed(retryInterval);
           continue;
         }
         rethrow;
@@ -322,6 +325,7 @@ class YtInnertubeClient {
     String playlistId, {
     int maxVideos = 60,
     Duration timeout = const Duration(seconds: 8),
+    CancelToken? cancelToken,
   }) async {
     final raw = playlistId.trim();
     final cleanId = raw.startsWith('VL') ? raw.substring(2) : raw;
@@ -334,6 +338,7 @@ class YtInnertubeClient {
       'browse',
       body: {'browseId': browseId},
       timeout: timeout,
+      cancelToken: cancelToken,
     );
 
     final firstPage = YtJsonParsers.parsePlaylistBrowse(
@@ -357,6 +362,7 @@ class YtInnertubeClient {
           'browse',
           body: {'continuation': token},
           timeout: timeout,
+          cancelToken: cancelToken,
         );
         final nextPage = YtJsonParsers.parsePlaylistBrowse(
           nextJson,
@@ -388,6 +394,60 @@ class YtInnertubeClient {
       thumbnailUrl: firstPage.playlist.thumbnailUrl,
       videos: videos,
     );
+  }
+
+  /// Récupère les playlists créées par une chaîne YouTube via l'onglet Playlists
+  /// de `/youtubei/v1/browse` (hors sections Saved/Liked/Featured et radios `RD...`).
+  Future<List<YtPlaylistItem>> getChannelPlaylists(
+    String channelId, {
+    int maxPlaylists = 20,
+    Duration timeout = const Duration(seconds: 6),
+    CancelToken? cancelToken,
+  }) async {
+    final cleanId = channelId.trim();
+    if (!_channelIdRegex.hasMatch(cleanId) || maxPlaylists <= 0) {
+      return const [];
+    }
+
+    final json = await _postWebEndpoint(
+      'browse',
+      body: {
+        'browseId': cleanId,
+        // Protobuf base64 pour l'onglet Playlists d'une chaîne YouTube Web
+        'params': 'EglwbGF5bGlzdHPyBgQKAkIA',
+      },
+      timeout: timeout,
+      cancelToken: cancelToken,
+    );
+
+    return YtJsonParsers.parseChannelPlaylistsBrowse(
+      json,
+      channelId: cleanId,
+      limit: maxPlaylists,
+    );
+  }
+
+  /// Récupère l'identifiant de chaîne (`UC...`) ayant publié une vidéo via `/youtubei/v1/player`.
+  Future<String?> getVideoChannelId(
+    String videoId, {
+    Duration timeout = const Duration(seconds: 5),
+    CancelToken? cancelToken,
+  }) async {
+    final cleanId = videoId.trim();
+    if (!_videoIdRegex.hasMatch(cleanId)) return null;
+
+    final json = await _postWebEndpoint(
+      'player',
+      body: {'videoId': cleanId},
+      timeout: timeout,
+      cancelToken: cancelToken,
+    );
+    final videoDetails = json['videoDetails'];
+    if (videoDetails is Map<String, dynamic>) {
+      final chId = (videoDetails['channelId'] as String?)?.trim() ?? '';
+      if (_channelIdRegex.hasMatch(chId)) return chId;
+    }
+    return null;
   }
 
   /// Récupère les détails HD d'une chaîne (`title`, `logoUrl`, `bannerUrl`) via `/youtubei/v1/browse`.
@@ -493,39 +553,61 @@ class YtInnertubeClient {
     }
     cancelToken?.throwIfCancelled();
 
-    try {
-      final http.BaseRequest request = cancelToken != null
-          ? (http.AbortableRequest('POST', uri, abortTrigger: cancelToken.trigger)
-            ..headers.addAll(headers)
-            ..body = jsonEncode(body))
-          : (http.Request('POST', uri)
-            ..headers.addAll(headers)
-            ..body = jsonEncode(body));
+    final rewritten = WebProxyConfig.rewriteInnertubeRequest(uri, headers);
+    final effectiveUri = rewritten.uri;
+    final effectiveHeaders = kIsWeb
+        ? (<String, String>{
+            'Content-Type': headers['Content-Type'] ?? 'application/json',
+            if (headers['X-YouTube-Client-Name'] != null)
+              'X-YouTube-Client-Name': headers['X-YouTube-Client-Name']!,
+            if (headers['X-YouTube-Client-Version'] != null)
+              'X-YouTube-Client-Version': headers['X-YouTube-Client-Version']!,
+            if (headers['X-Goog-Visitor-Id'] != null)
+              'X-Goog-Visitor-Id': headers['X-Goog-Visitor-Id']!,
+            ...rewritten.extraHeaders,
+          })
+        : headers;
 
-      final streamed = await _httpClient.send(request).timeout(timeout);
-      NetworkGuard.ensureSuccess(streamed);
-      final bytes = await NetworkGuard.readLimited(
-        streamed,
-        maxBytes: maxJsonBytes,
-      ).timeout(timeout);
-      cancelToken?.throwIfCancelled();
+    return NetworkGuard.retryWithBackoff<Map<String, dynamic>>(
+      maxAttempts: NetworkGuard.defaultMaxAttempts,
+      baseDelay: retryInterval,
+      cancelToken: cancelToken,
+      operation: () async {
+        try {
+          final http.BaseRequest request = cancelToken != null
+              ? (http.AbortableRequest('POST', effectiveUri, abortTrigger: cancelToken.trigger)
+                ..headers.addAll(effectiveHeaders)
+                ..body = jsonEncode(body))
+              : (http.Request('POST', effectiveUri)
+                ..headers.addAll(effectiveHeaders)
+                ..body = jsonEncode(body));
 
-      return await NetworkGuard.decodeJsonMapBytes(bytes);
-    } on RequestCancelledException {
-      rethrow;
-    } on http.RequestAbortedException {
-      throw const RequestCancelledException();
-    } on TimeoutException {
-      throw const NetworkTimeoutException();
-    } on NetworkException {
-      rethrow;
-    } on SocketException catch (e) {
-      throw NetworkUnavailableException(e.message);
-    } on http.ClientException catch (e) {
-      throw NetworkUnavailableException(e.message);
-    } on FormatException catch (e) {
-      throw InvalidResponseException('JSON InnerTube malformé: ${e.message}');
-    }
+          final streamed = await _httpClient.send(request).timeout(timeout);
+          NetworkGuard.ensureSuccess(streamed);
+          final bytes = await NetworkGuard.readLimited(
+            streamed,
+            maxBytes: maxJsonBytes,
+          ).timeout(timeout);
+          cancelToken?.throwIfCancelled();
+
+          return await NetworkGuard.decodeJsonMapBytes(bytes);
+        } on RequestCancelledException {
+          rethrow;
+        } on http.RequestAbortedException {
+          throw const RequestCancelledException();
+        } on TimeoutException {
+          throw const NetworkTimeoutException();
+        } on NetworkException {
+          rethrow;
+        } on SocketException catch (e) {
+          throw NetworkUnavailableException(e.message);
+        } on http.ClientException catch (e) {
+          throw NetworkUnavailableException(e.message);
+        } on FormatException catch (e) {
+          throw InvalidResponseException('JSON InnerTube malformé: ${e.message}');
+        }
+      },
+    );
   }
 
   Future<bool> _probeStreamReachability(

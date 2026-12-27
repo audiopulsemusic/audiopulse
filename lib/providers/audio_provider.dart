@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide SearchController;
@@ -13,15 +12,22 @@ import '../models/artist.dart';
 import '../models/playlist.dart';
 import '../models/user_profile.dart';
 import '../data/mock_data.dart';
+import '../utils/file_image_compat.dart';
+import '../utils/io_compat.dart';
+import '../utils/platform_env.dart';
+import '../services/web/web_offline_media_store.dart';
 import '../services/audio_handler.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
 import '../services/audio_fetch_service.dart';
 import '../services/fuzzy_matcher.dart';
 import '../services/local_artwork_service.dart';
+import '../services/playback_resumption_store.dart';
 import '../services/network/cancel_token.dart';
+import '../services/network/network_guard.dart';
 import '../theme/app_theme.dart';
 import '../widgets/ghost_candidate_picker_sheet.dart';
+import '../widgets/unofficial_album_picker_sheet.dart';
 import '../models/search_engine_response.dart';
 import '../models/app_view.dart';
 import 'library_controller.dart';
@@ -71,8 +77,27 @@ class AudioProvider extends ChangeNotifier {
       ValueNotifier<GhostResolutionRequest?>(null);
   bool isGhostPickerAttached = false;
 
+  final ValueNotifier<UnofficialAlbumPickerRequest?>
+      unofficialAlbumSelectionNotifier =
+      ValueNotifier<UnofficialAlbumPickerRequest?>(null);
+  bool isUnofficialAlbumPickerAttached = false;
+
   @visibleForTesting
   Future<List<Track>> Function(String query)? debugGhostCandidateOverride;
+
+  @visibleForTesting
+  Duration sourceRetryInterval = NetworkGuard.defaultRetryInterval;
+
+  @visibleForTesting
+  Future<
+    ({
+      Artist officialArtist,
+      String uploaderChannelId,
+      List<Album> candidateAlbums,
+    })?
+  > Function(Track track)? debugUnofficialResolutionOverride;
+
+  final Map<String, Future<Track>> _inFlightUnofficialResolutions = {};
   Artist? _selectedArtist;
   bool _isArtistLibraryOnly = false;
   AppView _artistReturnView = AppView.search;
@@ -118,6 +143,8 @@ class AudioProvider extends ChangeNotifier {
 
   static const MethodChannel _voiceSearchChannel =
       MethodChannel('com.audiopulse/voice_search');
+  static const MethodChannel _iosShortcutChannel =
+      MethodChannel('com.audiopulse/ios_shortcuts');
 
   // Subscriptions
   StreamSubscription? _posSub;
@@ -125,12 +152,14 @@ class AudioProvider extends ChangeNotifier {
   StreamSubscription? _stateSub;
   StreamSubscription? _handlerEventSub;
   AudioPulseHandler? _attachedHandler;
+  final Completer<void> _initialLoadCompleter = Completer<void>();
+  Duration? _pendingResumePosition;
+  int _lastSavedPositionSec = -1;
 
   AudioProvider([AudioPlayerService? playerService])
       : _playerService = playerService ?? AudioPlayerService() {
-    final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
     final handler = audioHandler;
-    if (isMobile && handler != null) {
+    if ((PlatformEnv.isMobileNative || kIsWeb) && handler != null) {
       attachAudioHandler(handler);
     }
 
@@ -147,7 +176,20 @@ class AudioProvider extends ChangeNotifier {
     }
     _initAudioService();
     _initVoiceSearchBridge();
+    _initIosShortcutBridge();
     _loadTracksFromDatabase();
+  }
+
+  AudioPulseHandler? get _activeHandler =>
+      _attachedHandler ??
+      ((PlatformEnv.isMobileNative || kIsWeb) ? audioHandler : null);
+
+  Future<void> _ensureInitialLoadReady() async {
+    if (!_initialLoadCompleter.isCompleted) {
+      try {
+        await _initialLoadCompleter.future.timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
   }
 
   /// Attache les commandes Android Auto / MediaSession (`AudioPulseHandler`) au provider.
@@ -156,6 +198,7 @@ class AudioProvider extends ChangeNotifier {
     _attachedHandler = handler;
 
     handler.onPlay = () async {
+      await _ensureInitialLoadReady();
       if (!_isPlaying) {
         await togglePlayPause();
       }
@@ -164,9 +207,33 @@ class AudioProvider extends ChangeNotifier {
     handler.onSkipToNext = () => playNext();
     handler.onSkipToPrevious = () => playPrevious();
     handler.onSkipToQueueItem = (index) => skipToQueueItem(index);
-    handler.onPlayTrackWithQueue = (track, queue) => playTrack(track, queue);
+    handler.onPlayTrackWithQueue = (track, queue) async {
+      await _ensureInitialLoadReady();
+      await playTrack(track, queue);
+    };
     handler.onOnlineSearchFallback = (query) => searchOnline(query);
+    handler.onToggleFavorite = () async {
+      await _ensureInitialLoadReady();
+      final active = _currentTrack;
+      if (active != null) {
+        await toggleFavorite(active.id);
+      }
+    };
+    handler.onSetShuffleMode = (enabled) async {
+      if (_isShuffle != enabled) {
+        toggleShuffle();
+      }
+    };
+    handler.onSetRepeatMode = (mode) async {
+      if (_repeatMode != mode) {
+        _repeatMode = mode;
+        _syncHandlerOptions();
+        unawaited(PlaybackResumptionStore.saveSession(repeatMode: _repeatMode));
+        notifyListeners();
+      }
+    };
     handler.onResumeOrShuffleLibrary = () async {
+      await _ensureInitialLoadReady();
       if (_currentTrack != null) {
         if (!_isPlaying) {
           await togglePlayPause();
@@ -206,12 +273,19 @@ class AudioProvider extends ChangeNotifier {
     });
 
     _syncHandlerQueue();
+    _syncHandlerOptions();
   }
 
   void _syncHandlerQueue() {
-    final handler = _attachedHandler ??
-        ((!kIsWeb && (Platform.isAndroid || Platform.isIOS)) ? audioHandler : null);
-    handler?.syncQueue(_queue, currentIndex: _queueIndex);
+    _activeHandler?.syncQueue(_queue, currentIndex: _queueIndex);
+  }
+
+  void _syncHandlerOptions() {
+    _activeHandler?.syncPlaybackOptions(
+      isFavorite: _currentTrack?.isFavorite ?? false,
+      isShuffle: _isShuffle,
+      repeatMode: _repeatMode,
+    );
   }
 
   void _initVoiceSearchBridge() {
@@ -223,6 +297,66 @@ class AudioProvider extends ChangeNotifier {
       }
       return null;
     });
+  }
+
+  void _initIosShortcutBridge() {
+    if (kIsWeb || !Platform.isIOS) return;
+    _iosShortcutChannel.setMethodCallHandler((call) async {
+      if (_isDisposed) return null;
+      if (call.method == 'onShortcutAction' && call.arguments is String) {
+        await handleIosShortcutAction(call.arguments as String);
+      }
+      return null;
+    });
+  }
+
+  Future<void> _consumePendingIosShortcutIfAny() async {
+    if (_isDisposed || kIsWeb || !Platform.isIOS) return;
+    try {
+      final pending = await _iosShortcutChannel.invokeMethod<String>(
+        'consumePendingShortcutAction',
+      );
+      if (pending != null && pending.isNotEmpty && !_isDisposed) {
+        await handleIosShortcutAction(pending);
+      }
+    } on MissingPluginException {
+      // Canal absent hors environnement iOS natif.
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AudioProvider] consumePendingShortcutAction error: $e');
+      }
+    }
+  }
+
+  /// Exécute une action Siri / Raccourcis iOS (sans entitlement payant requis).
+  Future<void> handleIosShortcutAction(String action) async {
+    if (_isDisposed) return;
+    await _ensureInitialLoadReady();
+    switch (action) {
+      case 'resume':
+        if (_currentTrack != null) {
+          if (!_isPlaying) await togglePlayPause();
+        } else if (libraryController.tracks.isNotEmpty) {
+          await playTrack(libraryController.tracks.first, libraryController.tracks);
+        }
+        break;
+      case 'play_favorites':
+        final favorites =
+            libraryController.tracks.where((t) => t.isFavorite).toList();
+        if (favorites.isNotEmpty) {
+          final shuffled = List<Track>.from(favorites)..shuffle();
+          await playTrack(shuffled.first, shuffled);
+        }
+        break;
+      case 'shuffle_library':
+        final tracks = libraryController.tracks;
+        if (tracks.isNotEmpty) {
+          final shuffled = List<Track>.from(tracks)..shuffle();
+          if (!_isShuffle) toggleShuffle();
+          await playTrack(shuffled.first, shuffled);
+        }
+        break;
+    }
   }
 
   Future<void> _consumePendingVoiceSearchIfAny() async {
@@ -244,6 +378,7 @@ class AudioProvider extends ChangeNotifier {
   }
 
   Future<void> _dispatchNativeVoicePayload(Map<dynamic, dynamic> rawPayload) async {
+    await _ensureInitialLoadReady();
     final query = (rawPayload['query'] as String?) ?? '';
     final rawExtras = rawPayload['extras'];
     final extras = <String, dynamic>{};
@@ -254,7 +389,7 @@ class AudioProvider extends ChangeNotifier {
         }
       });
     }
-    final handler = _attachedHandler ?? audioHandler;
+    final handler = _activeHandler;
     if (handler != null) {
       await handler.playFromSearch(query, extras.isEmpty ? null : extras);
     }
@@ -269,23 +404,82 @@ class AudioProvider extends ChangeNotifier {
   }
 
   Future<void> _loadTracksFromDatabase() async {
-    if (_isDisposed) return;
+    if (_isDisposed) {
+      if (!_initialLoadCompleter.isCompleted) {
+        _initialLoadCompleter.complete();
+      }
+      return;
+    }
     try {
-      await Future.wait([
+      final results = await Future.wait([
         LocalArtworkService.instance.initialize(),
         libraryController.refresh(),
+        PlaybackResumptionStore.load(),
       ]);
       if (_isDisposed) return;
       final tracks = libraryController.tracks;
-      _queue = List.from(tracks);
-      if (tracks.isNotEmpty && _currentTrack == null) {
+      final resumption = results[2] as PlaybackResumptionState;
+      final byId = <String, Track>{for (final t in tracks) t.id: t};
+
+      _isShuffle = resumption.isShuffle;
+      _repeatMode = resumption.repeatMode;
+
+      final restoredQueue = <Track>[
+        for (final id in resumption.queueIds)
+          if (byId.containsKey(id)) byId[id]!,
+      ];
+      _queue = restoredQueue.isNotEmpty ? restoredQueue : List.from(tracks);
+
+      Track? restoredTrack;
+      if (resumption.trackId != null) {
+        restoredTrack = byId[resumption.trackId!];
+      }
+      if (restoredTrack != null) {
+        _currentTrack = restoredTrack;
+        final idx = _queue.indexWhere((t) => t.id == restoredTrack!.id);
+        if (idx != -1) {
+          _queueIndex = idx;
+        } else {
+          _queue = [restoredTrack, ..._queue];
+          _queueIndex = 0;
+        }
+        final maxSec = restoredTrack.duration > 5 ? restoredTrack.duration - 2 : 0;
+        final clampedSec = maxSec > 0
+            ? resumption.positionSeconds.clamp(0, maxSec)
+            : resumption.positionSeconds;
+        if (clampedSec > 0) {
+          _pendingResumePosition = Duration(seconds: clampedSec);
+          _currentPosition = _pendingResumePosition!;
+          positionNotifier.value = _currentPosition;
+        }
+      } else if (tracks.isNotEmpty) {
         _currentTrack = tracks.first;
         _queueIndex = 0;
       }
+
       if (_currentTrack != null) {
         _refreshCurrentTrackAccentColor(_currentTrack!);
+        final handler = _activeHandler;
+        if (handler != null && !_isPlaying) {
+          handler.mediaItem.add(
+            MediaItem(
+              id: _currentTrack!.id,
+              album: _currentTrack!.album.isNotEmpty ? _currentTrack!.album : 'Single',
+              title: _currentTrack!.title,
+              artist: _currentTrack!.artist,
+              artUri: LocalArtworkService.instance.resolveArtUri(
+                _currentTrack!.coverUrl,
+                localCoverPath: _currentTrack!.localCoverPath,
+              ),
+              duration: _currentTrack!.duration > 0
+                  ? Duration(seconds: _currentTrack!.duration)
+                  : null,
+            ),
+          );
+        }
       }
       _syncHandlerQueue();
+      _syncHandlerOptions();
       notifyListeners();
       unawaited(_backfillDownloadedTrackArtwork(tracks));
     } catch (e) {
@@ -296,9 +490,15 @@ class AudioProvider extends ChangeNotifier {
         _currentTrack = _queue.first;
       }
       _syncHandlerQueue();
+      _syncHandlerOptions();
       notifyListeners();
+    } finally {
+      if (!_initialLoadCompleter.isCompleted) {
+        _initialLoadCompleter.complete();
+      }
     }
     await _consumePendingVoiceSearchIfAny();
+    await _consumePendingIosShortcutIfAny();
   }
 
   /// Ensures tracks downloaded before local artwork storage (or whose cover was
@@ -406,6 +606,14 @@ class AudioProvider extends ChangeNotifier {
       // sans déclencher notifyListeners() sur tout l'arbre de widgets chaque seconde.
       if (pos.inSeconds != prevSeconds || pos == Duration.zero) {
         positionNotifier.value = pos;
+        if (_isPlaying &&
+            _currentTrack != null &&
+            (pos.inSeconds - _lastSavedPositionSec).abs() >= 10) {
+          _lastSavedPositionSec = pos.inSeconds;
+          unawaited(
+            PlaybackResumptionStore.saveSession(positionSeconds: pos.inSeconds),
+          );
+        }
       }
     });
 
@@ -544,6 +752,12 @@ class AudioProvider extends ChangeNotifier {
 
   Future<void> pause() async {
     if (_isDisposed) return;
+    _lastSavedPositionSec = _currentPosition.inSeconds;
+    unawaited(
+      PlaybackResumptionStore.saveSession(
+        positionSeconds: _currentPosition.inSeconds,
+      ),
+    );
     await _playerService.pause();
   }
 
@@ -688,6 +902,7 @@ class AudioProvider extends ChangeNotifier {
   void _emitPlaybackError(String message) {
     _streamStatusMessage = message;
     playbackErrorNotifier.value = message;
+    _activeHandler?.reportError(message);
   }
 
   static String _extractCandidateVideoKey(Track candidate) {
@@ -786,6 +1001,9 @@ class AudioProvider extends ChangeNotifier {
       source: officialTrack.source == 'youtube' ? 'youtube' : 'music',
       ambientColor: officialTrack.ambientColor,
       isExplicit: officialTrack.isExplicit,
+      uploaderChannelId: officialTrack.uploaderChannelId.isNotEmpty
+          ? officialTrack.uploaderChannelId
+          : originalGhost.uploaderChannelId,
     );
   }
 
@@ -851,8 +1069,17 @@ class AudioProvider extends ChangeNotifier {
       maxCount: 3,
     );
 
-    if (topCompetitors.isEmpty || !allowUserPrompt || !isGhostPickerAttached) {
+    if (topCompetitors.isEmpty) {
       return (resolved: null, wasCancelledByUser: false);
+    }
+
+    // Mode non-interactif (Android Auto / Siri / téléchargement par lot) :
+    // sélectionne automatiquement le meilleur concurrent sans bloquer sur l'UI téléphone.
+    if (!allowUserPrompt || !isGhostPickerAttached) {
+      final resolvedTrack = _applyGhostCandidate(track, topCompetitors.first);
+      unawaited(libraryController.upsertTrack(resolvedTrack).catchError((_) {}));
+      _replaceTrackInState(resolvedTrack);
+      return (resolved: resolvedTrack, wasCancelledByUser: false);
     }
 
     // 3. Propose les 3 concurrents à l'utilisateur pour orienter le choix
@@ -909,7 +1136,7 @@ class AudioProvider extends ChangeNotifier {
     }
 
     final ImageProvider<Object> baseProvider = localFile != null
-        ? FileImage(localFile)
+        ? createFileImageProvider(localFile.path)
         : NetworkImage(LocalArtworkService.normalizeArtworkUrl(coverUrl));
 
     final targetCover = coverUrl;
@@ -935,6 +1162,10 @@ class AudioProvider extends ChangeNotifier {
 
   // Playback Control Actions
   Future<void> playTrack(Track track, [List<Track>? newQueue]) async {
+    final initialPosition = _pendingResumePosition != null &&
+            _currentTrack?.id == track.id
+        ? _pendingResumePosition
+        : null;
     if (kDebugMode && AudioPlayerService.enableAudioLogs) {
       debugPrint('[AudioProvider] ▶️ Lecture demandée: ${track.title} (${track.artist})');
     }
@@ -980,7 +1211,7 @@ class AudioProvider extends ChangeNotifier {
       final ghostOutcome = await _resolveGhostTrack(
         effectiveTrack,
         cancelToken: playToken,
-        allowUserPrompt: true,
+        allowUserPrompt: isGhostPickerAttached,
         onBeforeUserPrompt: () {
           if (_isDisposed || requestId != _currentPlayRequestId) return;
           _isLoadingStream = false;
@@ -1007,9 +1238,9 @@ class AudioProvider extends ChangeNotifier {
       effectiveTrack = ghostOutcome.resolved!;
     }
 
-    final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
-    if (isMobile) {
-      audioHandler?.notifyTrackLoading(
+    final hasSystemMediaSession = PlatformEnv.isMobileNative || kIsWeb;
+    if (hasSystemMediaSession) {
+      _activeHandler?.notifyTrackLoading(
         MediaItem(
           id: effectiveTrack.id,
           album: effectiveTrack.album.isNotEmpty ? effectiveTrack.album : 'Single',
@@ -1021,21 +1252,26 @@ class AudioProvider extends ChangeNotifier {
           ),
           duration: effectiveTrack.duration > 0 ? Duration(seconds: effectiveTrack.duration) : null,
         ),
+        isFavorite: effectiveTrack.isFavorite,
       );
     }
 
-    // Stop any existing playback through the same serialized command queue.
-    try {
-      await _playerService.stop();
-    } catch (e) {
-      if (_isDisposed) return;
-      _isLoadingStream = false;
-      _loadingTrackId = null;
-      _streamStatusMessage = 'Erreur d\'arrêt audio';
-      if (kDebugMode) debugPrint('[AudioProvider] stop before transition failed: $e');
-      audioHandler?.clearTransitionState();
-      notifyListeners();
-      return;
+    // Sur Web / Safari iOS PWA : ne JAMAIS appeler stop() entre deux pistes car
+    // just_audio_web détruit l'HTMLAudioElement déverrouillé et Safari bloque
+    // l'auto-lecture de la piste suivante lorsque l'iPhone est verrouillé.
+    if (!kIsWeb) {
+      try {
+        await _playerService.stop();
+      } catch (e) {
+        if (_isDisposed) return;
+        _isLoadingStream = false;
+        _loadingTrackId = null;
+        _streamStatusMessage = 'Erreur d\'arrêt audio';
+        if (kDebugMode) debugPrint('[AudioProvider] stop before transition failed: $e');
+        audioHandler?.clearTransitionState();
+        notifyListeners();
+        return;
+      }
     }
 
     _currentTrack = effectiveTrack;
@@ -1057,6 +1293,17 @@ class AudioProvider extends ChangeNotifier {
       }
     }
     _syncHandlerQueue();
+    _syncHandlerOptions();
+    _pendingResumePosition = null;
+    _lastSavedPositionSec = initialPosition?.inSeconds ?? 0;
+    unawaited(PlaybackResumptionStore.recordRecentTrack(effectiveTrack.id));
+    unawaited(PlaybackResumptionStore.saveSession(
+      trackId: effectiveTrack.id,
+      queueIds: _queue.map((t) => t.id).toList(growable: false),
+      positionSeconds: _lastSavedPositionSec,
+      isShuffle: _isShuffle,
+      repeatMode: _repeatMode,
+    ));
 
     _isLoadingStream = true;
     _loadingTrackId = effectiveTrack.id;
@@ -1070,6 +1317,16 @@ class AudioProvider extends ChangeNotifier {
     // Indexer l'artiste et son ID en base locale
     unawaited(_dbService.saveArtistIndex(effectiveTrack.artist, artistId: effectiveTrack.artistId));
 
+    // Résolution non bloquante de la page officielle et des playlists-albums de la chaîne non officielle
+    if (effectiveTrack.source == 'youtube' &&
+        !effectiveTrack.albumId.startsWith('PL') &&
+        isGhostPickerAttached) {
+      unawaited(
+        resolveUnofficialTrackContext(effectiveTrack, allowUserPrompt: true)
+            .catchError((_) => effectiveTrack),
+      );
+    }
+
     final sw = Stopwatch()..start();
     try {
       if (kDebugMode && AudioPlayerService.enableAudioLogs) {
@@ -1077,8 +1334,8 @@ class AudioProvider extends ChangeNotifier {
         debugPrint('[AudioProvider] 🎶 [1/4] Démarrage: "${effectiveTrack.title}" par "${effectiveTrack.artist}" (id: ${effectiveTrack.id})');
       }
 
-      final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
-      final mediaItem = isMobile
+      final hasMediaSession = PlatformEnv.isMobileNative || kIsWeb;
+      final mediaItem = hasMediaSession
           ? MediaItem(
               id: effectiveTrack.id,
               album: effectiveTrack.album.isNotEmpty ? effectiveTrack.album : 'Single',
@@ -1092,8 +1349,11 @@ class AudioProvider extends ChangeNotifier {
             )
           : null;
 
-      if (isMobile && mediaItem != null) {
-        audioHandler?.notifyTrackLoading(mediaItem);
+      if (hasMediaSession && mediaItem != null) {
+        _activeHandler?.notifyTrackLoading(
+          mediaItem,
+          isFavorite: effectiveTrack.isFavorite,
+        );
       }
 
       final sourceLoaded = await _loadSourceWithRetry(
@@ -1104,7 +1364,7 @@ class AudioProvider extends ChangeNotifier {
       );
       if (!sourceLoaded) {
         if (requestId == _currentPlayRequestId) {
-          audioHandler?.clearTransitionState();
+          _activeHandler?.clearTransitionState();
         }
         if (kDebugMode && AudioPlayerService.enableAudioLogs) {
           debugPrint('[AudioProvider] ⚠️ Lecture annulée: impossible d\'obtenir un flux valide pour "${effectiveTrack.title}".');
@@ -1112,6 +1372,11 @@ class AudioProvider extends ChangeNotifier {
         return;
       }
       if (_isDisposed || requestId != _currentPlayRequestId || transitionId != _playbackTransitionId) return;
+
+      if (initialPosition != null && initialPosition > Duration.zero) {
+        await _playerService.seek(initialPosition);
+        if (_isDisposed || requestId != _currentPlayRequestId || transitionId != _playbackTransitionId) return;
+      }
 
       await _playerService.play();
       if (!_isDisposed && requestId == _currentPlayRequestId && transitionId == _playbackTransitionId) {
@@ -1153,77 +1418,111 @@ class AudioProvider extends ChangeNotifier {
   @pragma('vm:entry-point')
   void _startBackgroundCache(Track track) {}
 
-  /// Résout puis charge la source audio de façon résiliente avec annulation immédiate si un autre morceau est cliqué.
+  /// Résout puis charge la source audio de façon résiliente (jusqu'à 3 essais
+  /// espacés d'1 seconde sur erreur réseau transitoire, annulables en 0 ms au zapping).
   Future<bool> _loadSourceWithRetry(
     Track track,
     MediaItem? mediaItem,
     int requestId,
     CancelToken playToken,
   ) async {
-    if (_isDisposed || requestId != _currentPlayRequestId || playToken.isCancelled) return false;
-    try {
-      final resolveSw = Stopwatch()..start();
-      final source = await _fetchService.resolveAudioSource(
-        track,
-        tag: mediaItem,
-        cancelToken: playToken,
-        onBitrateResolved: (bitrate) {
-          if (_isDisposed || requestId != _currentPlayRequestId) return;
-          bool changed = false;
-          if (_currentTrack != null && _currentTrack!.id == track.id && _currentTrack!.bitrate != bitrate) {
-            _currentTrack = _currentTrack!.copyWith(bitrate: bitrate);
-            changed = true;
-            unawaited(libraryController.upsertTrack(_currentTrack!).catchError((_) {}));
-          }
-          if (changed && !kIsWeb && (Platform.isAndroid || Platform.isIOS) && mediaItem != null) {
-            audioHandler?.mediaItem.add(mediaItem);
-          }
-          final qIdx = _queue.indexWhere((t) => t.id == track.id);
-          if (qIdx != -1 && _queue[qIdx].bitrate != bitrate) {
-            _queue[qIdx] = _queue[qIdx].copyWith(bitrate: bitrate);
-            changed = true;
-          }
-          if (changed) {
-            notifyListeners();
-          }
-        },
-      );
-      final resolveTime = resolveSw.elapsedMilliseconds;
-      if (kDebugMode) debugPrint('[Performance] ⏱️ resolveAudioSource a pris $resolveTime ms');
-      
-      if (_isDisposed || requestId != _currentPlayRequestId) return false;
-      
-      if (source == null) {
-        _emitPlaybackError('Flux indisponible (connexion faible ou titre restreint).');
-        notifyListeners();
-        if (kDebugMode && AudioPlayerService.enableAudioLogs) {
-          debugPrint('[AudioProvider] ❌ Impossible de résoudre le flux natif pour "${track.title}" (${track.id}).');
-        }
+    const maxAttempts = NetworkGuard.defaultMaxAttempts;
+
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      if (_isDisposed || requestId != _currentPlayRequestId || playToken.isCancelled) {
         return false;
       }
-      
-      _streamStatusMessage = 'Préparation du lecteur...';
-      notifyListeners();
-      
-      final playerSw = Stopwatch()..start();
-      await _playerService.setAudioSource(source, track: track);
-      final playerTime = playerSw.elapsedMilliseconds;
-      if (kDebugMode) debugPrint('[Performance] ⏱️ setAudioSource (moteur AVPlayer) a pris $playerTime ms');
-      return true;
-    } catch (e, st) {
-      if (kDebugMode && AudioPlayerService.enableAudioLogs) {
-        debugPrint('[AudioProvider] ⚠️ Erreur native de lecture pour ${track.title}: $e\n$st');
+      try {
+        final resolveSw = Stopwatch()..start();
+        final source = await _fetchService.resolveAudioSource(
+          track,
+          tag: mediaItem,
+          cancelToken: playToken,
+          onBitrateResolved: (bitrate) {
+            if (_isDisposed || requestId != _currentPlayRequestId) return;
+            bool changed = false;
+            if (_currentTrack != null &&
+                _currentTrack!.id == track.id &&
+                _currentTrack!.bitrate != bitrate) {
+              _currentTrack = _currentTrack!.copyWith(bitrate: bitrate);
+              changed = true;
+              unawaited(libraryController.upsertTrack(_currentTrack!).catchError((_) {}));
+            }
+            if (changed && !kIsWeb && (Platform.isAndroid || Platform.isIOS) && mediaItem != null) {
+              _activeHandler?.mediaItem.add(mediaItem);
+            }
+            final qIdx = _queue.indexWhere((t) => t.id == track.id);
+            if (qIdx != -1 && _queue[qIdx].bitrate != bitrate) {
+              _queue[qIdx] = _queue[qIdx].copyWith(bitrate: bitrate);
+              changed = true;
+            }
+            if (changed) {
+              notifyListeners();
+            }
+          },
+        );
+        final resolveTime = resolveSw.elapsedMilliseconds;
+        if (kDebugMode) debugPrint('[Performance] ⏱️ resolveAudioSource a pris $resolveTime ms');
+
+        if (_isDisposed || requestId != _currentPlayRequestId || playToken.isCancelled) {
+          return false;
+        }
+
+        if (source == null) {
+          _emitPlaybackError('Flux indisponible (connexion faible ou titre restreint).');
+          notifyListeners();
+          if (kDebugMode && AudioPlayerService.enableAudioLogs) {
+            debugPrint('[AudioProvider] ❌ Impossible de résoudre le flux natif pour "${track.title}" (${track.id}).');
+          }
+          return false;
+        }
+
+        _streamStatusMessage = attempt > 0
+            ? 'Reconnexion (${attempt + 1}/$maxAttempts)...'
+            : 'Préparation du lecteur...';
+        notifyListeners();
+
+        final playerSw = Stopwatch()..start();
+        await _playerService.setAudioSource(source, track: track);
+        final playerTime = playerSw.elapsedMilliseconds;
+        if (kDebugMode) debugPrint('[Performance] ⏱️ setAudioSource (moteur AVPlayer) a pris $playerTime ms');
+        return true;
+      } on RequestCancelledException {
+        return false;
+      } catch (e, st) {
+        if (_isDisposed || requestId != _currentPlayRequestId || playToken.isCancelled) {
+          return false;
+        }
+        final canRetry = NetworkGuard.isTransient(e) && attempt < maxAttempts - 1;
+        if (canRetry) {
+          _fetchService.streamResolver.evictCachedStream(track.id);
+          _streamStatusMessage = 'Nouvelle tentative (${attempt + 2}/$maxAttempts)...';
+          notifyListeners();
+          try {
+            await NetworkGuard.waitRetryInterval(
+              interval: sourceRetryInterval,
+              cancelToken: playToken,
+            );
+          } on RequestCancelledException {
+            return false;
+          }
+          continue;
+        }
+        if (kDebugMode && AudioPlayerService.enableAudioLogs) {
+          debugPrint('[AudioProvider] ⚠️ Erreur native de lecture pour ${track.title}: $e\n$st');
+        }
+        _emitPlaybackError('Impossible de démarrer la lecture (connexion faible).');
+        notifyListeners();
+        return false;
       }
-      _emitPlaybackError('Impossible de démarrer la lecture (connexion faible).');
-      notifyListeners();
-      return false;
     }
+    return false;
   }
 
   Future<void> togglePlayPause() async {
     if (_isDisposed) return;
     if (_isPlaying) {
-      await _playerService.pause();
+      await pause();
     } else {
       if (_currentTrack != null &&
           (_playerService.player.processingState == ProcessingState.idle ||
@@ -1301,11 +1600,15 @@ class AudioProvider extends ChangeNotifier {
     const modes = ['off', 'all', 'one'];
     final currentIndex = modes.indexOf(_repeatMode);
     _repeatMode = modes[(currentIndex + 1) % modes.length];
+    _syncHandlerOptions();
+    unawaited(PlaybackResumptionStore.saveSession(repeatMode: _repeatMode));
     notifyListeners();
   }
 
   void toggleShuffle() {
     _isShuffle = !_isShuffle;
+    _syncHandlerOptions();
+    unawaited(PlaybackResumptionStore.saveSession(isShuffle: _isShuffle));
     notifyListeners();
   }
 
@@ -1538,8 +1841,10 @@ class AudioProvider extends ChangeNotifier {
                         ) ??
                         _placeholderTrack(trackId))));
 
-    // 1. Delete local audio file if present
-    if (current.localFilePath != null && current.localFilePath!.isNotEmpty) {
+    // 1. Delete local audio file if present (disk on native, Cache Storage on Web PWA)
+    if (kIsWeb) {
+      await WebOfflineMediaStore.instance.deleteOfflineTrack(trackId);
+    } else if (current.localFilePath != null && current.localFilePath!.isNotEmpty) {
       try {
         final file = File(current.localFilePath!);
         if (await file.exists()) await file.delete();
@@ -1583,6 +1888,7 @@ class AudioProvider extends ChangeNotifier {
     );
 
     _syncHandlerQueue();
+    unawaited(_activeHandler?.refreshBrowseTree());
     notifyListeners();
   }
 
@@ -1601,7 +1907,9 @@ class AudioProvider extends ChangeNotifier {
                         _placeholderTrack(trackId))));
 
     if (current.isDownloaded) {
-      if (current.localFilePath != null) {
+      if (kIsWeb) {
+        await WebOfflineMediaStore.instance.deleteOfflineTrack(trackId);
+      } else if (current.localFilePath != null) {
         try {
           final file = File(current.localFilePath!);
           if (await file.exists()) await file.delete();
@@ -1659,6 +1967,15 @@ class AudioProvider extends ChangeNotifier {
         return;
       }
       targetToDownload = ghostOutcome.resolved!;
+    }
+
+    if (targetToDownload.source == 'youtube' &&
+        !targetToDownload.albumId.startsWith('PL')) {
+      targetToDownload = await resolveUnofficialTrackContext(
+        targetToDownload,
+        allowUserPrompt: true,
+      );
+      if (_isDisposed) return;
     }
 
     final downloaded = await downloadController.download(targetToDownload);
@@ -1775,6 +2092,12 @@ class AudioProvider extends ChangeNotifier {
       _currentTrack = updatedTrack;
     }
     _syncHandlerQueue();
+    unawaited(_activeHandler?.refreshBrowseTree(
+      const [
+        AudioPulseHandler.libraryNodeId,
+        AudioPulseHandler.offlineNodeId,
+      ],
+    ));
     notifyListeners();
   }
 
@@ -1787,7 +2110,11 @@ class AudioProvider extends ChangeNotifier {
     await libraryController.setFavorite(trackId, isFav);
     if (_currentTrack?.id == trackId) {
       _currentTrack = _currentTrack!.copyWith(isFavorite: isFav);
+      _syncHandlerOptions();
     }
+    unawaited(_activeHandler?.refreshBrowseTree(
+      const [AudioPulseHandler.favoritesNodeId],
+    ));
     notifyListeners();
   }
 
@@ -1910,13 +2237,22 @@ class AudioProvider extends ChangeNotifier {
   Future<void> createNewPlaylist(String title, String description) async {
     if (_isDisposed) return;
     await libraryController.createPlaylist(title, description);
+    unawaited(_activeHandler?.refreshBrowseTree(
+      const [AudioPulseHandler.playlistsNodeId],
+    ));
     notifyListeners();
   }
 
   Future<void> addTrackToUserPlaylist(String playlistId, Track track) async {
     if (_isDisposed) return;
     final added = await libraryController.addToPlaylist(playlistId, track);
-    if (added) notifyListeners();
+    if (added) {
+      unawaited(_activeHandler?.refreshBrowseTree([
+        AudioPulseHandler.playlistsNodeId,
+        '${AudioPulseHandler.playlistPrefix}${Uri.encodeComponent(playlistId)}',
+      ]));
+      notifyListeners();
+    }
   }
 
   /// Annule immédiatement le chargement d'album/playlist en cours
@@ -1942,15 +2278,41 @@ class AudioProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
+      var targetTrack = track;
+      final needsUnofficialContext = targetTrack.source == 'youtube' &&
+          !targetTrack.albumId.startsWith('PL') &&
+          (targetTrack.album.isEmpty ||
+              targetTrack.album == 'Streaming Web' ||
+              targetTrack.album == 'Single');
+      if (needsUnofficialContext) {
+        targetTrack = await resolveUnofficialTrackContext(
+          targetTrack,
+          allowUserPrompt: true,
+          cancelToken: token,
+        );
+        if (_isDisposed || gen != _albumLoadGeneration || token.isCancelled) return;
+      }
+
       final result = await _fetchService.fetchAlbumDetailsAndTracks(
-        track,
+        targetTrack,
         cancelToken: token,
       );
       if (_isDisposed || gen != _albumLoadGeneration || token.isCancelled) return;
       _currentAlbumTracks = result.tracks;
 
-      if (result.albumName != null && _currentTrack?.id == track.id) {
-        final updated = _currentTrack!.copyWith(album: result.albumName!);
+      if (result.albumName != null && _currentTrack?.id == targetTrack.id) {
+        final updated = _currentTrack!.copyWith(
+          album: result.albumName!,
+          albumId: targetTrack.albumId.isNotEmpty
+              ? targetTrack.albumId
+              : _currentTrack!.albumId,
+          artist: targetTrack.artist.isNotEmpty
+              ? targetTrack.artist
+              : _currentTrack!.artist,
+          artistId: targetTrack.artistId.isNotEmpty
+              ? targetTrack.artistId
+              : _currentTrack!.artistId,
+        );
         _currentTrack = updated;
         await libraryController.upsertTrack(updated);
       }
@@ -1967,14 +2329,158 @@ class AudioProvider extends ChangeNotifier {
     }
   }
 
+  /// Résout un morceau YouTube non officiel vers son artiste officiel et promeut
+  /// la playlist correspondante de la chaîne non officielle en album de l'artiste.
+  Future<Track> resolveUnofficialTrackContext(
+    Track track, {
+    bool allowUserPrompt = true,
+    CancelToken? cancelToken,
+  }) async {
+    if (_isDisposed ||
+        track.source != 'youtube' ||
+        (track.albumId.startsWith('PL') && track.artistId.startsWith('UC'))) {
+      return track;
+    }
+
+    final existingInFlight = _inFlightUnofficialResolutions[track.id];
+    if (existingInFlight != null) {
+      return await existingInFlight;
+    }
+
+    final future = _performUnofficialTrackResolution(
+      track,
+      allowUserPrompt: allowUserPrompt,
+      cancelToken: cancelToken,
+    );
+    _inFlightUnofficialResolutions[track.id] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightUnofficialResolutions[track.id], future)) {
+        _inFlightUnofficialResolutions.remove(track.id);
+      }
+    }
+  }
+
+  Future<Track> _performUnofficialTrackResolution(
+    Track track, {
+    required bool allowUserPrompt,
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final resolution = debugUnofficialResolutionOverride != null
+          ? await debugUnofficialResolutionOverride!(track)
+          : await _fetchService.resolveUnofficialTrackToOfficialArtistAndAlbums(
+              track,
+              cancelToken: cancelToken,
+            );
+      if (_isDisposed || cancelToken?.isCancelled == true || resolution == null) {
+        return track;
+      }
+
+      final official = resolution.officialArtist;
+      var updatedTrack = track.copyWith(
+        artist: official.name,
+        artistId: official.id,
+        artistAvatarUrl: official.avatarUrl.isNotEmpty
+            ? official.avatarUrl
+            : track.artistAvatarUrl,
+        uploaderChannelId: resolution.uploaderChannelId.isNotEmpty
+            ? resolution.uploaderChannelId
+            : track.uploaderChannelId,
+      );
+
+      unawaited(
+        _dbService.saveArtistIndex(
+          official.name,
+          artistId: official.id,
+          avatarUrl: official.avatarUrl,
+        ),
+      );
+
+      Album? chosenAlbum;
+      final candidates = resolution.candidateAlbums;
+      if (candidates.length == 1) {
+        chosenAlbum = candidates.first;
+      } else if (candidates.length > 1 &&
+          allowUserPrompt &&
+          (isUnofficialAlbumPickerAttached ||
+              unofficialAlbumSelectionNotifier.hasListeners)) {
+        final request = UnofficialAlbumPickerRequest(
+          track: updatedTrack,
+          officialArtist: official,
+          candidates: candidates,
+        );
+        if (cancelToken != null) {
+          unawaited(cancelToken.trigger.then((_) => request.cancel()));
+        }
+        unofficialAlbumSelectionNotifier.value = request;
+        chosenAlbum = await request.future;
+        if (identical(unofficialAlbumSelectionNotifier.value, request)) {
+          unofficialAlbumSelectionNotifier.value = null;
+        }
+        if (_isDisposed || cancelToken?.isCancelled == true) {
+          return updatedTrack;
+        }
+      }
+
+      if (chosenAlbum != null) {
+        await _dbService.insertOrUpdateAlbum(chosenAlbum);
+        await _fetchService.invalidateArtistDiscographyCache(
+          official.name,
+          artistId: official.id,
+        );
+        updatedTrack = updatedTrack.copyWith(
+          album: chosenAlbum.title,
+          albumId: chosenAlbum.id,
+          coverUrl: chosenAlbum.coverUrl.isNotEmpty
+              ? chosenAlbum.coverUrl
+              : updatedTrack.coverUrl,
+          genre: 'Album',
+        );
+      }
+
+      _replaceTrackInState(updatedTrack);
+      final inLibrary = libraryController.trackById(updatedTrack.id) != null;
+      if (inLibrary || _currentTrack?.id == updatedTrack.id) {
+        await libraryController.upsertTrack(updatedTrack);
+      }
+      return updatedTrack;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AudioProvider] Unofficial resolution error: $e');
+      }
+      return track;
+    }
+  }
+
+  /// Résout un morceau avant navigation vers la page de l'artiste officiel.
+  Future<Artist> resolveUnofficialTrackForNavigation(Track track) async {
+    final resolved = track.source == 'youtube'
+        ? await resolveUnofficialTrackContext(track, allowUserPrompt: true)
+        : track;
+    return Artist(
+      id: resolved.artistId.isNotEmpty ? resolved.artistId : resolved.artist,
+      name: resolved.artist,
+      avatarUrl: resolved.artistAvatarUrl,
+      bannerUrl: '',
+      bio: 'Artiste Officiel',
+      tracks: const [],
+      albums: const [],
+    );
+  }
+
   Future<void> clearTracksAndCache() async {
     _queue = [];
     _currentAlbumTracks = [];
     _fetchService.clearCache();
     await LocalArtworkService.instance.clearAllCovers();
     await _dbService.clearAllData();
+    await PlaybackResumptionStore.clear();
     await libraryController.refresh();
     _syncHandlerQueue();
+    _syncHandlerOptions();
+    unawaited(_activeHandler?.refreshBrowseTree());
     notifyListeners();
   }
 
@@ -2026,6 +2532,9 @@ class AudioProvider extends ChangeNotifier {
       handler.onPlayTrackWithQueue = null;
       handler.onResumeOrShuffleLibrary = null;
       handler.onOnlineSearchFallback = null;
+      handler.onToggleFavorite = null;
+      handler.onSetShuffleMode = null;
+      handler.onSetRepeatMode = null;
       _attachedHandler = null;
     }
     _visualizerTimer?.cancel();
@@ -2034,6 +2543,8 @@ class AudioProvider extends ChangeNotifier {
     playbackErrorNotifier.dispose();
     ghostSelectionNotifier.value?.cancel();
     ghostSelectionNotifier.dispose();
+    unofficialAlbumSelectionNotifier.value?.cancel();
+    unofficialAlbumSelectionNotifier.dispose();
     _playerService.dispose();
     // Ne pas fermer AudioFetchService.instance ici : c'est un singleton partagé
     // (ex. entre tests ou recréation de provider) ; fermer ses clients HTTP

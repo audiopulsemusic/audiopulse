@@ -7,9 +7,11 @@ import 'package:just_audio/just_audio.dart';
 import '../models/album.dart';
 import '../models/playlist.dart';
 import '../models/track.dart';
+import '../utils/platform_env.dart';
 import 'database_service.dart';
 import 'fuzzy_matcher.dart';
 import 'local_artwork_service.dart';
+import 'playback_resumption_store.dart';
 
 class _BrowsableAlbumEntry {
   final String key;
@@ -27,8 +29,22 @@ class _BrowsableAlbumEntry {
   });
 }
 
+class _BrowsableArtistEntry {
+  final String name;
+  final String coverUrl;
+  final String? localCoverPath;
+  final List<Track> tracks;
+
+  const _BrowsableArtistEntry({
+    required this.name,
+    required this.coverUrl,
+    required this.localCoverPath,
+    required this.tracks,
+  });
+}
+
 class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
-  // Constantes officielles Android Auto MediaBrowser (Content Style & Search)
+  // Constantes officielles Android Auto MediaBrowser (Content Style, Badges & Search)
   static const String contentStyleSupportedKey =
       'android.media.browse.CONTENT_STYLE_SUPPORTED';
   static const String contentStyleBrowsableHintKey =
@@ -39,18 +55,38 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       'android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT';
   static const String searchSupportedKey =
       'android.media.browse.SEARCH_SUPPORTED';
+  static const String downloadStatusKey =
+      'android.media.extra.DOWNLOAD_STATUS';
+  static const String isExplicitKey = 'android.media.IS_EXPLICIT';
 
   static const int contentStyleListItem = 1;
   static const int contentStyleGridItem = 2;
+  static const int contentStyleCategoryListItem = 3;
+  static const int contentStyleCategoryGridItem = 4;
+
+  static const int downloadStatusNotDownloaded = 0;
+  static const int downloadStatusDownloaded = 2;
+
+  static const String androidPackageName = 'com.audiopulse.app';
 
   // Identifiants d'arborescence MediaBrowser
   static const String libraryNodeId = 'library';
   static const String favoritesNodeId = 'favorites';
   static const String playlistsNodeId = 'playlists';
   static const String albumsNodeId = 'albums';
+  static const String offlineNodeId = 'offline';
+  static const String recentHistoryNodeId = 'recent_history';
+  static const String artistsNodeId = 'artists';
   static const String playlistPrefix = 'playlist:';
   static const String albumPrefix = 'album:';
+  static const String artistPrefix = 'artist:';
   static const String searchTrackPrefix = 'search/';
+  static const String actionShufflePrefix = 'action:shuffle:';
+
+  // Actions personnalisées Android Auto (Now Playing)
+  static const String customActionToggleFavorite = 'toggle_favorite';
+  static const String customActionToggleShuffle = 'toggle_shuffle';
+  static const String customActionCycleRepeat = 'cycle_repeat';
 
   static const double _minFuzzyScore = 55.0;
   static const int _maxTransientSearchCache = 50;
@@ -72,6 +108,9 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   Future<void> Function(Track track, List<Track>? queue)? onPlayTrackWithQueue;
   Future<void> Function()? onResumeOrShuffleLibrary;
   Future<List<Track>> Function(String query)? onOnlineSearchFallback;
+  Future<void> Function()? onToggleFavorite;
+  Future<void> Function(bool enabled)? onSetShuffleMode;
+  Future<void> Function(String repeatMode)? onSetRepeatMode;
 
   /// Indique qu'une résolution de flux ou transition de piste est en cours.
   /// Empêche `audio_service` de passer en `AudioProcessingState.idle` (ce qui
@@ -80,6 +119,10 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   bool _isTransitioningTrack = false;
   bool _hasActiveSession = false;
   int? _currentQueueIndex;
+  bool _isFavorite = false;
+  bool _isShuffle = false;
+  String _repeatMode = 'off'; // 'off' | 'all' | 'one'
+  String? _errorMessage;
 
   AudioPulseHandler(
     this._player, {
@@ -101,6 +144,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     _player.playerStateStream.listen((state) {
       if (state.playing && state.processingState == ProcessingState.ready) {
         _isTransitioningTrack = false;
+        _errorMessage = null;
       }
       _broadcastState();
     });
@@ -123,11 +167,18 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     _broadcastState();
   }
 
+  static Uri _drawableUri(String name) =>
+      Uri.parse('android.resource://$androidPackageName/drawable/$name');
+
   /// Appelé par AudioProvider dès qu'un morceau est sélectionné (avant même la résolution réseau)
   /// pour maintenir la MediaSession active et afficher immédiatement les métadonnées.
-  void notifyTrackLoading(MediaItem item) {
+  void notifyTrackLoading(MediaItem item, {bool? isFavorite}) {
     _hasActiveSession = true;
     _isTransitioningTrack = true;
+    _errorMessage = null;
+    if (isFavorite != null) {
+      _isFavorite = isFavorite;
+    }
     mediaItem.add(item);
     _broadcastState();
   }
@@ -135,7 +186,39 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   /// Appelé lorsque le chargement d'un flux est terminé ou a échoué.
   void clearTransitionState() {
     _isTransitioningTrack = false;
+    _errorMessage = null;
     _broadcastState();
+  }
+
+  /// Remonte un message d'erreur lisible à l'écran voiture (Android Auto).
+  void reportError(String message) {
+    _isTransitioningTrack = false;
+    _errorMessage = message;
+    _broadcastState();
+  }
+
+  /// Synchronise les états favori / aléatoire / répétition vers la MediaSession.
+  void syncPlaybackOptions({
+    bool? isFavorite,
+    bool? isShuffle,
+    String? repeatMode,
+  }) {
+    bool changed = false;
+    if (isFavorite != null && _isFavorite != isFavorite) {
+      _isFavorite = isFavorite;
+      changed = true;
+    }
+    if (isShuffle != null && _isShuffle != isShuffle) {
+      _isShuffle = isShuffle;
+      changed = true;
+    }
+    if (repeatMode != null && _repeatMode != repeatMode) {
+      _repeatMode = repeatMode;
+      changed = true;
+    }
+    if (changed) {
+      _broadcastState();
+    }
   }
 
   /// Synchronise la file d'attente `AudioProvider` vers la `MediaSession` Android Auto / iOS.
@@ -150,6 +233,31 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       _currentQueueIndex = null;
     }
     _broadcastState();
+  }
+
+  /// Notifie Android Auto de rafraîchir les listes parcourables après mutation
+  /// (favoris, téléchargements, playlists, bibliothèque).
+  Future<void> refreshBrowseTree([List<String>? parentIds]) async {
+    if (!PlatformEnv.isAndroid) return;
+    final targets = parentIds ??
+        const <String>[
+          AudioService.browsableRootId,
+          libraryNodeId,
+          favoritesNodeId,
+          playlistsNodeId,
+          albumsNodeId,
+          offlineNodeId,
+          recentHistoryNodeId,
+          artistsNodeId,
+        ];
+    for (final parentId in targets) {
+      try {
+        // ignore: deprecated_member_use
+        await AudioServiceBackground.notifyChildrenChanged(parentId);
+      } catch (_) {
+        // Ignore hors contexte AudioService.init (ex. tests unitaires).
+      }
+    }
   }
 
   // ==== HELPERS BASE DE DONNÉES & CONVERSIONS MEDIAITEM ====
@@ -212,6 +320,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       album: track.album.isNotEmpty ? track.album : 'Single',
       title: track.title,
       artist: track.artist,
+      genre: track.genre.isNotEmpty ? track.genre : null,
       artUri: LocalArtworkService.instance.resolveArtUri(
         track.coverUrl,
         localCoverPath: track.localCoverPath,
@@ -220,7 +329,29 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       playable: true,
       extras: <String, dynamic>{
         'trackId': track.id,
+        downloadStatusKey: track.isDownloaded
+            ? downloadStatusDownloaded
+            : downloadStatusNotDownloaded,
+        isExplicitKey: track.isExplicit ? 1 : 0,
         'contextPrefix': ?contextPrefix,
+        contentStyleGroupTitleHintKey: ?groupTitle,
+      },
+    );
+  }
+
+  MediaItem _shuffleActionItem(
+    String scope,
+    int trackCount, {
+    String? groupTitle,
+  }) {
+    return MediaItem(
+      id: '$actionShufflePrefix$scope',
+      title: 'Lecture aléatoire',
+      displaySubtitle:
+          'Mélanger $trackCount ${trackCount > 1 ? "titres" : "titre"}',
+      artUri: _drawableUri('ic_aa_shuffle_on'),
+      playable: true,
+      extras: <String, dynamic>{
         contentStyleGroupTitleHintKey: ?groupTitle,
       },
     );
@@ -250,7 +381,8 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       artUri: LocalArtworkService.instance.resolveArtUri(
         cover,
         localCoverPath: localCover,
-      ),
+      ) ??
+          _drawableUri('ic_aa_playlists'),
       playable: false,
       extras: <String, dynamic>{
         'playlistId': playlist.id,
@@ -280,12 +412,33 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       artUri: LocalArtworkService.instance.resolveArtUri(
         album.coverUrl,
         localCoverPath: localCover,
-      ),
+      ) ??
+          _drawableUri('ic_aa_albums'),
       playable: false,
       extras: <String, dynamic>{
         'albumKey': album.key,
         contentStylePlayableHintKey: contentStyleListItem,
         contentStyleGroupTitleHintKey: ?groupTitle,
+      },
+    );
+  }
+
+  MediaItem _artistToMediaItem(_BrowsableArtistEntry artist) {
+    final count = artist.tracks.length;
+    final encodedName = Uri.encodeComponent(artist.name);
+    return MediaItem(
+      id: '$artistPrefix$encodedName',
+      title: artist.name,
+      displaySubtitle: '$count ${count > 1 ? "titres" : "titre"}',
+      artUri: LocalArtworkService.instance.resolveArtUri(
+        artist.coverUrl,
+        localCoverPath: artist.localCoverPath,
+      ) ??
+          _drawableUri('ic_aa_artist'),
+      playable: false,
+      extras: <String, dynamic>{
+        'artistName': artist.name,
+        contentStylePlayableHintKey: contentStyleListItem,
       },
     );
   }
@@ -362,6 +515,82 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     return entries;
   }
 
+  Future<List<_BrowsableArtistEntry>> _loadBrowsableArtists() async {
+    final tracks = await _safeGetAllTracks();
+    if (tracks.isEmpty) return const [];
+    final avatarsByName = await _db.getAllArtistAvatars();
+
+    final grouped = <String, List<Track>>{};
+    final displayNameByKey = <String, String>{};
+    for (final track in tracks) {
+      final name = track.artist.trim();
+      if (name.isEmpty) continue;
+      final key = name.toLowerCase();
+      displayNameByKey.putIfAbsent(key, () => name);
+      grouped.putIfAbsent(key, () => <Track>[]).add(track);
+    }
+
+    final entries = <_BrowsableArtistEntry>[];
+    grouped.forEach((key, artistTracks) {
+      final displayName = displayNameByKey[key]!;
+      String cover = avatarsByName[key] ??
+          avatarsByName[FuzzyMatcher.normalize(displayName)] ??
+          '';
+      String? localCover;
+      for (final track in artistTracks) {
+        if (cover.isEmpty && track.artistAvatarUrl.isNotEmpty) {
+          cover = track.artistAvatarUrl;
+        }
+        if (cover.isEmpty && track.coverUrl.isNotEmpty) {
+          cover = track.coverUrl;
+        }
+        if (localCover == null &&
+            track.localCoverPath != null &&
+            track.localCoverPath!.isNotEmpty) {
+          localCover = track.localCoverPath;
+        }
+        if (cover.isNotEmpty && localCover != null) break;
+      }
+      entries.add(_BrowsableArtistEntry(
+        name: displayName,
+        coverUrl: cover,
+        localCoverPath: localCover,
+        tracks: List<Track>.unmodifiable(artistTracks),
+      ));
+    });
+
+    entries.sort(
+      (a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+    );
+    return entries;
+  }
+
+  Future<List<Track>> _loadRecentHistoryTracks() async {
+    final allTracks = await _safeGetAllTracks();
+    if (allTracks.isEmpty) return const [];
+    final recentIds = await PlaybackResumptionStore.loadRecentTrackIds();
+    if (recentIds.isEmpty) return const [];
+    final byId = <String, Track>{
+      for (final t in allTracks) t.id: t,
+    };
+    return <Track>[
+      for (final id in recentIds)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+  }
+
+  List<MediaItem> _buildTrackListWithOptionalShuffle(
+    List<Track> tracks, {
+    required String contextPrefix,
+    required String shuffleScope,
+  }) {
+    if (tracks.isEmpty) return const [];
+    return <MediaItem>[
+      if (tracks.length > 1) _shuffleActionItem(shuffleScope, tracks.length),
+      ...tracks.map((t) => _trackToMediaItem(t, contextPrefix: contextPrefix)),
+    ];
+  }
+
   // ==== ANDROID AUTO MEDIA BROWSER INTERFACE ====
 
   @override
@@ -376,36 +605,47 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       }
       final tracks = await _safeGetAllTracks();
       if (tracks.isNotEmpty) {
+        final lastId = await PlaybackResumptionStore.loadLastTrackId();
+        final lastTrack = lastId != null
+            ? tracks.where((t) => t.id == lastId).firstOrNull
+            : null;
         return [
-          _trackToMediaItem(tracks.first, contextPrefix: libraryNodeId),
+          _trackToMediaItem(
+            lastTrack ?? tracks.first,
+            contextPrefix: libraryNodeId,
+          ),
         ];
       }
       return const [];
     }
 
     if (parentMediaId == AudioService.browsableRootId) {
-      return const [
+      return [
         MediaItem(
           id: libraryNodeId,
           title: 'Ma Bibliothèque',
+          artUri: _drawableUri('ic_aa_library'),
           playable: false,
-          extras: <String, dynamic>{
+          extras: const <String, dynamic>{
+            contentStyleBrowsableHintKey: contentStyleCategoryListItem,
             contentStylePlayableHintKey: contentStyleListItem,
           },
         ),
         MediaItem(
           id: favoritesNodeId,
           title: 'Favoris',
+          artUri: _drawableUri('ic_aa_favorites'),
           playable: false,
-          extras: <String, dynamic>{
+          extras: const <String, dynamic>{
             contentStylePlayableHintKey: contentStyleListItem,
           },
         ),
         MediaItem(
           id: playlistsNodeId,
           title: 'Mes Playlists',
+          artUri: _drawableUri('ic_aa_playlists'),
           playable: false,
-          extras: <String, dynamic>{
+          extras: const <String, dynamic>{
             contentStyleBrowsableHintKey: contentStyleListItem,
             contentStylePlayableHintKey: contentStyleListItem,
           },
@@ -413,8 +653,9 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
         MediaItem(
           id: albumsNodeId,
           title: 'Albums',
+          artUri: _drawableUri('ic_aa_albums'),
           playable: false,
-          extras: <String, dynamic>{
+          extras: const <String, dynamic>{
             contentStyleBrowsableHintKey: contentStyleGridItem,
             contentStylePlayableHintKey: contentStyleListItem,
           },
@@ -424,17 +665,110 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
     if (parentMediaId == libraryNodeId) {
       final tracks = await _safeGetAllTracks();
-      return tracks
-          .map((t) => _trackToMediaItem(t, contextPrefix: libraryNodeId))
+      final downloadedCount = tracks.where((t) => t.isDownloaded).length;
+      final recentTracks = await _loadRecentHistoryTracks();
+      final artists = await _loadBrowsableArtists();
+
+      return <MediaItem>[
+        if (tracks.length > 1)
+          _shuffleActionItem(
+            libraryNodeId,
+            tracks.length,
+            groupTitle: 'Accès rapide',
+          ),
+        MediaItem(
+          id: offlineNodeId,
+          title: 'Hors-ligne',
+          displaySubtitle:
+              '$downloadedCount ${downloadedCount > 1 ? "titres téléchargés" : "titre téléchargé"}',
+          artUri: _drawableUri('ic_aa_offline'),
+          playable: false,
+          extras: const <String, dynamic>{
+            contentStylePlayableHintKey: contentStyleListItem,
+            contentStyleGroupTitleHintKey: 'Accès rapide',
+          },
+        ),
+        MediaItem(
+          id: recentHistoryNodeId,
+          title: 'Écoutés récemment',
+          displaySubtitle: recentTracks.isNotEmpty
+              ? '${recentTracks.length} ${recentTracks.length > 1 ? "titres" : "titre"}'
+              : 'Aucun historique',
+          artUri: _drawableUri('ic_aa_history'),
+          playable: false,
+          extras: const <String, dynamic>{
+            contentStylePlayableHintKey: contentStyleListItem,
+            contentStyleGroupTitleHintKey: 'Accès rapide',
+          },
+        ),
+        MediaItem(
+          id: artistsNodeId,
+          title: 'Artistes',
+          displaySubtitle:
+              '${artists.length} ${artists.length > 1 ? "artistes" : "artiste"}',
+          artUri: _drawableUri('ic_aa_artist'),
+          playable: false,
+          extras: const <String, dynamic>{
+            contentStyleBrowsableHintKey: contentStyleListItem,
+            contentStylePlayableHintKey: contentStyleListItem,
+            contentStyleGroupTitleHintKey: 'Accès rapide',
+          },
+        ),
+        ...tracks.map(
+          (t) => _trackToMediaItem(
+            t,
+            contextPrefix: libraryNodeId,
+            groupTitle: 'Tous les titres',
+          ),
+        ),
+      ];
+    }
+
+    if (parentMediaId == offlineNodeId) {
+      final downloaded =
+          (await _safeGetAllTracks()).where((t) => t.isDownloaded).toList();
+      return _buildTrackListWithOptionalShuffle(
+        downloaded,
+        contextPrefix: offlineNodeId,
+        shuffleScope: offlineNodeId,
+      );
+    }
+
+    if (parentMediaId == recentHistoryNodeId) {
+      final recent = await _loadRecentHistoryTracks();
+      return recent
+          .map((t) => _trackToMediaItem(t, contextPrefix: recentHistoryNodeId))
           .toList();
     }
 
+    if (parentMediaId == artistsNodeId) {
+      final artists = await _loadBrowsableArtists();
+      return artists.map(_artistToMediaItem).toList();
+    }
+
+    if (parentMediaId.startsWith(artistPrefix)) {
+      final encodedName = parentMediaId.substring(artistPrefix.length);
+      final artistName = Uri.decodeComponent(encodedName);
+      final artists = await _loadBrowsableArtists();
+      final artist = artists
+          .where((a) => a.name.toLowerCase() == artistName.toLowerCase())
+          .firstOrNull;
+      if (artist == null) return const [];
+      return _buildTrackListWithOptionalShuffle(
+        artist.tracks,
+        contextPrefix: '$artistPrefix$encodedName',
+        shuffleScope: '$artistPrefix$encodedName',
+      );
+    }
+
     if (parentMediaId == favoritesNodeId) {
-      final tracks = await _safeGetAllTracks();
-      return tracks
-          .where((t) => t.isFavorite)
-          .map((t) => _trackToMediaItem(t, contextPrefix: favoritesNodeId))
-          .toList();
+      final favTracks =
+          (await _safeGetAllTracks()).where((t) => t.isFavorite).toList();
+      return _buildTrackListWithOptionalShuffle(
+        favTracks,
+        contextPrefix: favoritesNodeId,
+        shuffleScope: favoritesNodeId,
+      );
     }
 
     if (parentMediaId == playlistsNodeId) {
@@ -451,9 +785,11 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
         return const [];
       }
       final prefix = '$playlistPrefix$encodedId';
-      return playlist.tracks
-          .map((t) => _trackToMediaItem(t, contextPrefix: prefix))
-          .toList();
+      return _buildTrackListWithOptionalShuffle(
+        playlist.tracks,
+        contextPrefix: prefix,
+        shuffleScope: prefix,
+      );
     }
 
     if (parentMediaId == albumsNodeId) {
@@ -470,9 +806,11 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
         return const [];
       }
       final prefix = '$albumPrefix$encodedKey';
-      return album.tracks
-          .map((t) => _trackToMediaItem(t, contextPrefix: prefix))
-          .toList();
+      return _buildTrackListWithOptionalShuffle(
+        album.tracks,
+        contextPrefix: prefix,
+        shuffleScope: prefix,
+      );
     }
 
     return const [];
@@ -496,6 +834,16 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       return album != null ? _albumToMediaItem(album) : null;
     }
 
+    if (mediaId.startsWith(artistPrefix) && !mediaId.contains('/')) {
+      final artistName =
+          Uri.decodeComponent(mediaId.substring(artistPrefix.length));
+      final artists = await _loadBrowsableArtists();
+      final artist = artists
+          .where((a) => a.name.toLowerCase() == artistName.toLowerCase())
+          .firstOrNull;
+      return artist != null ? _artistToMediaItem(artist) : null;
+    }
+
     final selection = await _resolvePlayableSelection(mediaId);
     if (selection == null) {
       return null;
@@ -503,9 +851,51 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     return _trackToMediaItem(selection.track).copyWith(id: mediaId);
   }
 
+  Future<List<Track>?> _resolveTracksForScope(String scope) async {
+    if (scope == libraryNodeId) {
+      return await _safeGetAllTracks();
+    }
+    if (scope == favoritesNodeId) {
+      return (await _safeGetAllTracks()).where((t) => t.isFavorite).toList();
+    }
+    if (scope == offlineNodeId) {
+      return (await _safeGetAllTracks()).where((t) => t.isDownloaded).toList();
+    }
+    if (scope.startsWith(playlistPrefix)) {
+      final playlistId =
+          Uri.decodeComponent(scope.substring(playlistPrefix.length));
+      final playlists = await _safeGetAllPlaylists();
+      return playlists.where((p) => p.id == playlistId).firstOrNull?.tracks;
+    }
+    if (scope.startsWith(albumPrefix)) {
+      final albumKey = Uri.decodeComponent(scope.substring(albumPrefix.length));
+      final albums = await _loadBrowsableAlbums();
+      return albums.where((a) => a.key == albumKey).firstOrNull?.tracks;
+    }
+    if (scope.startsWith(artistPrefix)) {
+      final artistName =
+          Uri.decodeComponent(scope.substring(artistPrefix.length));
+      final artists = await _loadBrowsableArtists();
+      return artists
+          .where((a) => a.name.toLowerCase() == artistName.toLowerCase())
+          .firstOrNull
+          ?.tracks;
+    }
+    return null;
+  }
+
   Future<({Track track, List<Track> queue})?> _resolvePlayableSelection(
     String mediaId,
   ) async {
+    // 0. Action rapide "Lecture aléatoire" d'une portée
+    if (mediaId.startsWith(actionShufflePrefix)) {
+      final scope = mediaId.substring(actionShufflePrefix.length);
+      final scopeTracks = await _resolveTracksForScope(scope);
+      if (scopeTracks == null || scopeTracks.isEmpty) return null;
+      final shuffled = List<Track>.from(scopeTracks)..shuffle(_random);
+      return (track: shuffled.first, queue: shuffled);
+    }
+
     // 1. Piste ou dossier issu d'une playlist : "playlist:<encodedId>/<encodedTrackId>" ou "playlist:<encodedId>"
     if (mediaId.startsWith(playlistPrefix)) {
       final rest = mediaId.substring(playlistPrefix.length);
@@ -552,7 +942,32 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       return (track: selectedTrack, queue: album.tracks);
     }
 
-    // 3. Piste issue des favoris : "favorites/<encodedTrackId>"
+    // 3. Piste ou dossier issu d'un artiste : "artist:<encodedName>/<encodedTrackId>"
+    if (mediaId.startsWith(artistPrefix)) {
+      final rest = mediaId.substring(artistPrefix.length);
+      final slashIndex = rest.indexOf('/');
+      final artistName = Uri.decodeComponent(
+        slashIndex == -1 ? rest : rest.substring(0, slashIndex),
+      );
+      final trackId = slashIndex == -1
+          ? null
+          : Uri.decodeComponent(rest.substring(slashIndex + 1));
+
+      final artists = await _loadBrowsableArtists();
+      final artist = artists
+          .where((a) => a.name.toLowerCase() == artistName.toLowerCase())
+          .firstOrNull;
+      if (artist == null || artist.tracks.isEmpty) {
+        return null;
+      }
+      final selectedTrack = trackId == null
+          ? artist.tracks.first
+          : (artist.tracks.where((t) => t.id == trackId).firstOrNull ??
+              artist.tracks.first);
+      return (track: selectedTrack, queue: artist.tracks);
+    }
+
+    // 4. Piste issue des favoris : "favorites/<encodedTrackId>"
     if (mediaId.startsWith('$favoritesNodeId/')) {
       final trackId = Uri.decodeComponent(
         mediaId.substring(favoritesNodeId.length + 1),
@@ -565,7 +980,33 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       }
     }
 
-    // 4. Piste issue de la bibliothèque, de la recherche ou ID direct
+    // 5. Piste issue du dossier Hors-ligne : "offline/<encodedTrackId>"
+    if (mediaId.startsWith('$offlineNodeId/')) {
+      final trackId = Uri.decodeComponent(
+        mediaId.substring(offlineNodeId.length + 1),
+      );
+      final downloadedTracks =
+          (await _safeGetAllTracks()).where((t) => t.isDownloaded).toList();
+      final selected =
+          downloadedTracks.where((t) => t.id == trackId).firstOrNull;
+      if (selected != null) {
+        return (track: selected, queue: downloadedTracks);
+      }
+    }
+
+    // 6. Piste issue de l'historique récent : "recent_history/<encodedTrackId>"
+    if (mediaId.startsWith('$recentHistoryNodeId/')) {
+      final trackId = Uri.decodeComponent(
+        mediaId.substring(recentHistoryNodeId.length + 1),
+      );
+      final recentTracks = await _loadRecentHistoryTracks();
+      final selected = recentTracks.where((t) => t.id == trackId).firstOrNull;
+      if (selected != null) {
+        return (track: selected, queue: recentTracks);
+      }
+    }
+
+    // 7. Piste issue de la bibliothèque, de la recherche ou ID direct
     String rawTrackId = mediaId;
     if (mediaId.startsWith('$libraryNodeId/')) {
       rawTrackId = Uri.decodeComponent(
@@ -593,6 +1034,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
   Future<void> _dispatchTrackPlayback(Track track, List<Track> playQueue) async {
     _isTransitioningTrack = true;
+    _errorMessage = null;
     _broadcastState();
     if (onPlayTrackWithQueue != null) {
       await onPlayTrackWithQueue!(track, playQueue);
@@ -967,19 +1409,50 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
         }
       }
 
-      clearTransitionState();
+      reportError('Aucun titre trouvé pour « $rawQuery ».');
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[AudioHandler] playFromSearch error: $e');
       }
-      clearTransitionState();
+      reportError('Impossible de lancer la recherche vocale.');
     }
   }
 
-  // ==== PLAYBACK COMMANDS FROM CAR/LOCK SCREEN ====
+  // ==== PLAYBACK & PREPARE COMMANDS FROM CAR/LOCK SCREEN ====
+
+  @override
+  Future<void> prepare() async {
+    final active = mediaItem.valueOrNull;
+    if (active != null) {
+      _hasActiveSession = true;
+      _broadcastState();
+    }
+  }
+
+  @override
+  Future<void> prepareFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    final item = await getMediaItem(mediaId);
+    if (item != null) {
+      _hasActiveSession = true;
+      mediaItem.add(item);
+      _broadcastState();
+    }
+  }
+
+  @override
+  Future<void> prepareFromSearch(
+    String query, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    await playFromSearch(query, extras);
+  }
 
   @override
   Future<void> play() async {
+    _errorMessage = null;
     if (onPlay != null) {
       await onPlay!();
     } else {
@@ -1008,6 +1481,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   Future<void> stop() async {
     _isTransitioningTrack = false;
     _hasActiveSession = false;
+    _errorMessage = null;
     await _player.stop();
     playbackState.add(playbackState.value.copyWith(
       processingState: AudioProcessingState.idle,
@@ -1018,6 +1492,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   @override
   Future<void> skipToNext() async {
     _isTransitioningTrack = true;
+    _errorMessage = null;
     _broadcastState();
     if (onSkipToNext != null) {
       await onSkipToNext!();
@@ -1029,6 +1504,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
   @override
   Future<void> skipToPrevious() async {
     _isTransitioningTrack = true;
+    _errorMessage = null;
     _broadcastState();
     if (onSkipToPrevious != null) {
       await onSkipToPrevious!();
@@ -1044,6 +1520,7 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       return;
     }
     _isTransitioningTrack = true;
+    _errorMessage = null;
     _currentQueueIndex = index;
     _broadcastState();
     if (onSkipToQueueItem != null) {
@@ -1075,7 +1552,68 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     });
   }
 
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) async {
+    final enabled = shuffleMode != AudioServiceShuffleMode.none;
+    _isShuffle = enabled;
+    _broadcastState();
+    if (onSetShuffleMode != null) {
+      await onSetShuffleMode!(enabled);
+    }
+  }
+
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) async {
+    final mapped = switch (repeatMode) {
+      AudioServiceRepeatMode.one => 'one',
+      AudioServiceRepeatMode.all || AudioServiceRepeatMode.group => 'all',
+      AudioServiceRepeatMode.none => 'off',
+    };
+    _repeatMode = mapped;
+    _broadcastState();
+    if (onSetRepeatMode != null) {
+      await onSetRepeatMode!(mapped);
+    }
+  }
+
+  @override
+  Future<dynamic> customAction(
+    String name, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    switch (name) {
+      case customActionToggleFavorite:
+        if (onToggleFavorite != null) {
+          await onToggleFavorite!();
+        }
+        return _isFavorite;
+      case customActionToggleShuffle:
+        await setShuffleMode(
+          _isShuffle
+              ? AudioServiceShuffleMode.none
+              : AudioServiceShuffleMode.all,
+        );
+        return _isShuffle;
+      case customActionCycleRepeat:
+        final next = switch (_repeatMode) {
+          'off' => AudioServiceRepeatMode.all,
+          'all' => AudioServiceRepeatMode.one,
+          _ => AudioServiceRepeatMode.none,
+        };
+        await setRepeatMode(next);
+        return _repeatMode;
+      default:
+        return super.customAction(name, extras);
+    }
+  }
+
   // ==== SYNC STATE WITH AUDIO SERVICE ====
+
+  AudioServiceRepeatMode get _audioServiceRepeatMode => switch (_repeatMode) {
+        'all' => AudioServiceRepeatMode.all,
+        'one' => AudioServiceRepeatMode.one,
+        _ => AudioServiceRepeatMode.none,
+      };
 
   void _broadcastState([PlaybackEvent? event]) {
     final playing = _player.playing || _isTransitioningTrack;
@@ -1086,7 +1624,9 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     // entre deux morceaux, sinon `audio_service` appelle `stopService()` qui
     // détruit la MediaSession Android (`stopSelf()`) et vide `MPNowPlayingInfoCenter` sur iOS.
     final AudioProcessingState mappedState;
-    if (_isTransitioningTrack) {
+    if (_errorMessage != null && _errorMessage!.isNotEmpty) {
+      mappedState = AudioProcessingState.error;
+    } else if (_isTransitioningTrack) {
       mappedState = AudioProcessingState.loading;
     } else if (rawProcessingState == ProcessingState.idle && _hasActiveSession) {
       mappedState = AudioProcessingState.ready;
@@ -1100,11 +1640,44 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       }[rawProcessingState]!;
     }
 
+    final repeatControl = switch (_repeatMode) {
+      'all' => MediaControl.custom(
+          androidIcon: 'drawable/ic_aa_repeat_all',
+          label: 'Répéter la file',
+          name: customActionCycleRepeat,
+        ),
+      'one' => MediaControl.custom(
+          androidIcon: 'drawable/ic_aa_repeat_one',
+          label: 'Répéter le titre',
+          name: customActionCycleRepeat,
+        ),
+      _ => MediaControl.custom(
+          androidIcon: 'drawable/ic_aa_repeat_off',
+          label: 'Répétition désactivée',
+          name: customActionCycleRepeat,
+        ),
+    };
+
     playbackState.add(playbackState.value.copyWith(
       controls: [
         MediaControl.skipToPrevious,
         if (playing) MediaControl.pause else MediaControl.play,
         MediaControl.skipToNext,
+        MediaControl.custom(
+          androidIcon: _isFavorite
+              ? 'drawable/ic_aa_favorite_filled'
+              : 'drawable/ic_aa_favorite_border',
+          label: _isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris',
+          name: customActionToggleFavorite,
+        ),
+        MediaControl.custom(
+          androidIcon: _isShuffle
+              ? 'drawable/ic_aa_shuffle_on'
+              : 'drawable/ic_aa_shuffle',
+          label: _isShuffle ? 'Aléatoire activé' : 'Aléatoire désactivé',
+          name: customActionToggleShuffle,
+        ),
+        repeatControl,
       ],
       systemActions: const {
         MediaAction.seek,
@@ -1119,10 +1692,22 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
         MediaAction.stop,
         MediaAction.playFromMediaId,
         MediaAction.playFromSearch,
+        MediaAction.prepare,
+        MediaAction.prepareFromMediaId,
+        MediaAction.prepareFromSearch,
+        MediaAction.setRepeatMode,
+        MediaAction.setShuffleMode,
+        MediaAction.custom,
       },
       androidCompactActionIndices: const [0, 1, 2],
       processingState: mappedState,
       playing: playing,
+      errorCode: mappedState == AudioProcessingState.error ? 1 : null,
+      errorMessage: mappedState == AudioProcessingState.error ? _errorMessage : null,
+      repeatMode: _audioServiceRepeatMode,
+      shuffleMode: _isShuffle
+          ? AudioServiceShuffleMode.all
+          : AudioServiceShuffleMode.none,
       updatePosition: _player.position,
       bufferedPosition: _player.bufferedPosition,
       speed: _player.speed,

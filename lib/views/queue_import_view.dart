@@ -1,11 +1,10 @@
-import 'dart:io' show Platform;
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
 import '../providers/audio_provider.dart';
 import '../services/library_csv_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/platform_env.dart';
 import '../widgets/apple_music_import_wizard.dart';
 import '../widgets/view_hero_banner.dart';
 
@@ -43,7 +42,7 @@ class QueueImportView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isApple = !kIsWeb && (Platform.isIOS || Platform.isMacOS);
+    final isApple = PlatformEnv.isAppleNative;
     final hasTrack =
         context.select<AudioProvider, bool>((a) => a.currentTrack != null);
     final tracksCount =

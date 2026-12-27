@@ -1,5 +1,6 @@
-import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
+import '../../utils/io_compat.dart';
 import 'network_exception.dart';
 
 typedef HostResolver = Future<List<InternetAddress>> Function(String host);
@@ -73,6 +74,7 @@ class UrlSecurityPolicy {
     if (!isSafePublicHttpsUri(uri)) {
       throw const SecurityValidationException();
     }
+    if (kIsWeb) return;
     if (InternetAddress.tryParse(uri.host) != null) return;
     List<InternetAddress> addresses;
     try {

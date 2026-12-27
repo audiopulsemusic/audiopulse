@@ -512,6 +512,207 @@ class YtJsonParsers {
     );
   }
 
+  /// Extrait les playlists **créées par la chaîne** depuis l'onglet Playlists
+  /// de `/youtubei/v1/browse`, en excluant les sections Saved/Liked/Featured
+  /// ainsi que les mixes/radios (`RD...`).
+  static List<YtPlaylistItem> parseChannelPlaylistsBrowse(
+    Map<String, dynamic> root, {
+    required String channelId,
+    int limit = 20,
+  }) {
+    if (limit <= 0) return const [];
+
+    final results = <YtPlaylistItem>[];
+    final seenIds = <String>{};
+
+    bool isExcludedSectionTitle(String title) {
+      final lower = title.toLowerCase();
+      return lower.contains('saved') ||
+          lower.contains('enregistr') ||
+          lower.contains('liked') ||
+          lower.contains('aimé') ||
+          lower.contains('featured') ||
+          lower.contains('sélection') ||
+          lower.contains('subscription') ||
+          lower.contains('abonnement');
+    }
+
+    String normalizePlaylistId(String rawId) {
+      final trimmed = rawId.trim();
+      if (trimmed.startsWith('VL')) return trimmed.substring(2);
+      return trimmed;
+    }
+
+    void addPlaylistIfValid({
+      required String rawId,
+      required String title,
+      required int videoCount,
+      required String thumbnailUrl,
+      String author = '',
+      String bylineChannelId = '',
+    }) {
+      if (results.length >= limit) return;
+      final id = normalizePlaylistId(rawId);
+      if (!id.startsWith('PL') || id.length < 4) return;
+      if (bylineChannelId.isNotEmpty &&
+          channelId.isNotEmpty &&
+          bylineChannelId != channelId) {
+        return;
+      }
+      if (title.isEmpty || !seenIds.add(id)) return;
+
+      results.add(YtPlaylistItem(
+        id: id,
+        title: title,
+        author: author,
+        videoCount: videoCount,
+        thumbnailUrl: thumbnailUrl,
+      ));
+    }
+
+    void collectPlaylistsFromNode(dynamic node) {
+      _visitMaps(node, (map) {
+        if (results.length >= limit) return;
+
+        // 1. Format classique : gridPlaylistRenderer / playlistRenderer
+        final classic = map['gridPlaylistRenderer'] ?? map['playlistRenderer'];
+        if (classic is Map<String, dynamic>) {
+          final id = (classic['playlistId'] as String?) ?? '';
+          final title = _readText(classic['title']).trim();
+          final rawCount = _asInt(classic['videoCount']) > 0
+              ? _asInt(classic['videoCount'])
+              : _parseDigits(_readText(classic['videoCountText']));
+          final bylineNode =
+              classic['shortBylineText'] ?? classic['longBylineText'];
+          final bylineChannelId =
+              _extractFirstBrowseId(bylineNode, prefix: 'UC') ?? '';
+          addPlaylistIfValid(
+            rawId: id,
+            title: title,
+            videoCount: rawCount,
+            thumbnailUrl: _pickBestThumbnail(
+              classic['thumbnail'] ?? classic['thumbnails'],
+            ),
+            author: _readText(bylineNode).trim(),
+            bylineChannelId: bylineChannelId,
+          );
+        }
+
+        // 2. Format moderne YouTube : lockupViewModel
+        final lockup = map['lockupViewModel'];
+        if (lockup is Map<String, dynamic>) {
+          final contentType = (lockup['contentType'] as String?) ?? '';
+          if (!contentType.contains('PLAYLIST')) return;
+
+          final id = (lockup['contentId'] as String?) ?? '';
+          final metadata = lockup['metadata'];
+          final metaVm = metadata is Map<String, dynamic>
+              ? metadata['lockupMetadataViewModel']
+              : null;
+          final title = _readText(
+            metaVm is Map<String, dynamic> ? metaVm['title'] : null,
+          ).trim();
+          final bylineChannelId =
+              _extractFirstBrowseId(metaVm, prefix: 'UC') ?? '';
+          final badgeText = _extractLockupBadgeText(lockup['contentImage']);
+
+          addPlaylistIfValid(
+            rawId: id,
+            title: title,
+            videoCount: _parseDigits(badgeText),
+            thumbnailUrl: _pickBestThumbnail(lockup['contentImage']),
+            author: _extractLockupFirstMetadataPart(metaVm),
+            bylineChannelId: bylineChannelId,
+          );
+        }
+      });
+    }
+
+    // Parcours par sections pour exclure les playlists enregistrées d'autres créateurs
+    final sectionNodes = <dynamic>[];
+    final contents = root['contents'];
+    if (contents is Map<String, dynamic>) {
+      final twoCol = contents['twoColumnBrowseResultsRenderer'];
+      final singleCol = contents['singleColumnBrowseResultsRenderer'];
+      final tabs = (twoCol is Map<String, dynamic>
+              ? twoCol['tabs']
+              : (singleCol is Map<String, dynamic> ? singleCol['tabs'] : null))
+          as List?;
+      if (tabs != null) {
+        for (final tab in tabs) {
+          final tabRenderer =
+              tab is Map<String, dynamic> ? tab['tabRenderer'] : null;
+          if (tabRenderer is! Map<String, dynamic>) continue;
+          final sectionList =
+              (tabRenderer['content'] as Map<String, dynamic>?)?['sectionListRenderer'];
+          if (sectionList is Map<String, dynamic> &&
+              sectionList['contents'] is List) {
+            sectionNodes.addAll(sectionList['contents'] as List);
+          }
+        }
+      }
+
+      if (sectionNodes.isEmpty) {
+        final directSectionList = contents['sectionListRenderer'];
+        if (directSectionList is Map<String, dynamic> &&
+            directSectionList['contents'] is List) {
+          sectionNodes.addAll(directSectionList['contents'] as List);
+        }
+      }
+    }
+
+    if (sectionNodes.isEmpty) {
+      collectPlaylistsFromNode(root);
+      return results;
+    }
+
+    for (final sec in sectionNodes) {
+      if (results.length >= limit) break;
+      if (sec is! Map<String, dynamic>) continue;
+
+      final itemSection = sec['itemSectionRenderer'];
+      final innerList = itemSection is Map<String, dynamic>
+          ? (itemSection['contents'] as List?)
+          : null;
+      final candidates = innerList ?? <dynamic>[sec];
+
+      for (final node in candidates) {
+        if (results.length >= limit) break;
+        if (node is! Map<String, dynamic>) continue;
+
+        final shelf = node['shelfRenderer'] ?? node['richShelfRenderer'];
+        if (shelf is Map<String, dynamic>) {
+          final headerTitle = _readText(shelf['title']).trim();
+          if (headerTitle.isNotEmpty && isExcludedSectionTitle(headerTitle)) {
+            continue;
+          }
+          collectPlaylistsFromNode(shelf);
+          continue;
+        }
+
+        final grid = node['gridRenderer'] ?? node['richGridRenderer'];
+        if (grid is Map<String, dynamic>) {
+          final header = grid['header'];
+          final headerTitle = header is Map<String, dynamic>
+              ? _readText(
+                  (header['gridHeaderRenderer'] as Map<String, dynamic>?)?['title'] ??
+                      header['title'],
+                ).trim()
+              : '';
+          if (headerTitle.isNotEmpty && isExcludedSectionTitle(headerTitle)) {
+            continue;
+          }
+          collectPlaylistsFromNode(grid);
+          continue;
+        }
+
+        collectPlaylistsFromNode(node);
+      }
+    }
+
+    return results;
+  }
+
   // --- Helpers internes bornés et sûrs ---
 
   static void _visitMaps(

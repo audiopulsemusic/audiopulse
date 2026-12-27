@@ -4,9 +4,11 @@ import 'package:audiopulse_flutter/providers/audio_provider.dart';
 import 'package:audiopulse_flutter/services/audio_handler.dart';
 import 'package:audiopulse_flutter/services/audio_player_service.dart';
 import 'package:audiopulse_flutter/services/database_service.dart';
+import 'package:audiopulse_flutter/services/playback_resumption_store.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
@@ -74,6 +76,7 @@ void main() {
     );
 
     setUp(() async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
       db = DatabaseService.instance;
       await db.clearAllData();
       await db.insertOrUpdateTrack(trackDaft1);
@@ -132,9 +135,10 @@ void main() {
       expect(plItem.artUri.toString(), 'https://example.com/acdc.jpg');
 
       final plTracks = await handler.getChildren(plItem.id);
-      expect(plTracks, hasLength(2));
-      expect(plTracks[0].title, 'Thunderstruck');
-      expect(plTracks[1].title, 'One More Time');
+      expect(plTracks, hasLength(3));
+      expect(plTracks[0].id, '${AudioPulseHandler.actionShufflePrefix}${plItem.id}');
+      expect(plTracks[1].title, 'Thunderstruck');
+      expect(plTracks[2].title, 'One More Time');
 
       Track? playedTrack;
       List<Track>? playedQueue;
@@ -144,7 +148,7 @@ void main() {
       };
 
       // Tap the second track inside the playlist in Android Auto
-      await handler.playFromMediaId(plTracks[1].id);
+      await handler.playFromMediaId(plTracks[2].id);
       expect(playedTrack?.id, 'trk_dp_1');
       expect(playedQueue?.map((t) => t.id).toList(), <String>['trk_acdc_1', 'trk_dp_1']);
     });
@@ -332,6 +336,148 @@ void main() {
       // Car head unit queue jump updates AudioProvider active track and index
       await handler.skipToQueueItem(1);
       expect(provider.queueIndex, 1);
+      expect(provider.currentTrack?.id, 'trk_dp_1');
+    });
+
+    test('root tabs expose vector icons and library exposes offline, recent, artists & shuffle actions', () async {
+      final rootItems = await handler.getChildren(AudioService.browsableRootId);
+      for (final tab in rootItems) {
+        expect(tab.artUri?.scheme, 'android.resource');
+      }
+
+      await PlaybackResumptionStore.recordRecentTrack('trk_dp_2');
+      final recentRoot = await handler.getChildren(AudioService.recentRootId);
+      expect(recentRoot.single.extras?['trackId'], 'trk_dp_2');
+
+      final libraryChildren = await handler.getChildren(AudioPulseHandler.libraryNodeId);
+      expect(
+        libraryChildren.map((i) => i.id),
+        containsAll(<String>[
+          '${AudioPulseHandler.actionShufflePrefix}${AudioPulseHandler.libraryNodeId}',
+          AudioPulseHandler.offlineNodeId,
+          AudioPulseHandler.recentHistoryNodeId,
+          AudioPulseHandler.artistsNodeId,
+        ]),
+      );
+
+      final trackItem = libraryChildren.firstWhere(
+        (i) => i.extras?['trackId'] == 'trk_dp_1',
+      );
+      expect(
+        trackItem.extras?[AudioPulseHandler.downloadStatusKey],
+        AudioPulseHandler.downloadStatusNotDownloaded,
+      );
+
+      final artists = await handler.getChildren(AudioPulseHandler.artistsNodeId);
+      expect(artists.map((a) => a.title), containsAll(<String>['AC/DC', 'Daft Punk']));
+
+      final daftArtist = artists.firstWhere((a) => a.title == 'Daft Punk');
+      final daftItems = await handler.getChildren(daftArtist.id);
+      expect(
+        daftItems.first.id,
+        '${AudioPulseHandler.actionShufflePrefix}${daftArtist.id}',
+      );
+
+      Track? shuffledFirst;
+      List<Track>? shuffledQueue;
+      handler.onPlayTrackWithQueue = (track, queue) async {
+        shuffledFirst = track;
+        shuffledQueue = queue;
+      };
+      await handler.playFromMediaId(daftItems.first.id);
+      expect(shuffledFirst, isNotNull);
+      expect(shuffledQueue, hasLength(2));
+      expect(shuffledQueue!.every((t) => t.artist == 'Daft Punk'), isTrue);
+    });
+
+    test('customAction controls favorite, shuffle, repeat, and reportError exposes error state', () async {
+      final playerService = AudioPlayerService();
+      final provider = AudioProvider(playerService);
+      addTearDown(provider.dispose);
+
+      await provider.refreshTracksFromDatabase();
+      provider.attachAudioHandler(handler);
+
+      // Select trackDaft1 (already favorite: true)
+      await handler.playFromSearch('One More Time');
+      expect(provider.currentTrack?.id, 'trk_dp_1');
+
+      await handler.customAction(AudioPulseHandler.customActionToggleFavorite);
+      expect(provider.currentTrack?.isFavorite, isFalse);
+
+      await handler.customAction(AudioPulseHandler.customActionToggleShuffle);
+      expect(provider.isShuffle, isTrue);
+      expect(handler.playbackState.value.shuffleMode, AudioServiceShuffleMode.all);
+
+      await handler.customAction(AudioPulseHandler.customActionCycleRepeat);
+      expect(provider.repeatMode, 'all');
+      expect(handler.playbackState.value.repeatMode, AudioServiceRepeatMode.all);
+
+      await handler.customAction(AudioPulseHandler.customActionCycleRepeat);
+      expect(provider.repeatMode, 'one');
+      expect(handler.playbackState.value.repeatMode, AudioServiceRepeatMode.one);
+
+      handler.reportError('Connexion requise');
+      expect(handler.playbackState.value.processingState, AudioProcessingState.error);
+      expect(handler.playbackState.value.errorMessage, 'Connexion requise');
+    });
+
+    test('PlaybackResumptionStore restores last track, position, shuffle & repeat on cold start', () async {
+      await PlaybackResumptionStore.saveSession(
+        trackId: 'trk_dp_2',
+        queueIds: <String>['trk_dp_1', 'trk_dp_2'],
+        positionSeconds: 75,
+        isShuffle: true,
+        repeatMode: 'all',
+      );
+
+      final playerService = AudioPlayerService();
+      final provider = AudioProvider(playerService);
+      addTearDown(provider.dispose);
+
+      // Wait for async _loadTracksFromDatabase to complete
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(provider.currentTrack?.id, 'trk_dp_2');
+      expect(provider.queue.map((t) => t.id).toList(), <String>['trk_dp_1', 'trk_dp_2']);
+      expect(provider.queueIndex, 1);
+      expect(provider.currentPosition.inSeconds, 75);
+      expect(provider.isShuffle, isTrue);
+      expect(provider.repeatMode, 'all');
+    });
+
+    test('headless playTrack auto-resolves ghost track and handleIosShortcutAction plays favorites', () async {
+      final playerService = AudioPlayerService();
+      final provider = AudioProvider(playerService);
+      addTearDown(provider.dispose);
+      provider.isGhostPickerAttached = false;
+      provider.debugGhostCandidateOverride = (_) async => <Track>[
+            Track(
+              id: 'yt_resolved_1',
+              title: 'Instant Crush (Live)',
+              artist: 'Daft Punk',
+              album: 'RAM',
+              duration: 337,
+              coverUrl: 'https://example.com/ram.jpg',
+              audioUrl: 'yt://yt_resolved_1',
+            ),
+          ];
+
+      final ghost = Track(
+        id: 'apple_ghost_1',
+        title: 'Instant Crush',
+        artist: 'Daft Punk',
+        album: 'Random Access Memories',
+        duration: 337,
+        coverUrl: '',
+        audioUrl: '',
+        source: 'apple_import',
+      );
+
+      await provider.playTrack(ghost);
+      expect(provider.currentTrack?.audioUrl, 'yt://yt_resolved_1');
+
+      await provider.handleIosShortcutAction('play_favorites');
       expect(provider.currentTrack?.id, 'trk_dp_1');
     });
   });

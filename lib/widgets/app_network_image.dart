@@ -1,6 +1,9 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/local_artwork_service.dart';
+import '../services/network/web_proxy_config.dart';
+import '../utils/file_image_compat.dart';
 
 class AppNetworkImage extends StatelessWidget {
   final String imageUrl;
@@ -70,8 +73,8 @@ class AppNetworkImage extends StatelessWidget {
     if (localFile != null) {
       final isLocalYoutubeLetterboxed = fit == BoxFit.cover &&
           LocalArtworkService.isYoutubeLetterboxed(cleanUrl, localPath: localFile.path);
-      Widget localWidget = Image.file(
-        localFile,
+      Widget localWidget = createFileImageWidget(
+        localFile.path,
         width: width,
         height: height,
         fit: fit,
@@ -94,6 +97,22 @@ class AppNetworkImage extends StatelessWidget {
       );
     }
 
+    // Sur Web PWA, les pochettes hors-ligne sont servies par le Service Worker sous `/offline-media/...`
+    if (kIsWeb && cleanUrl.startsWith('/offline-media/')) {
+      return ClipRRect(
+        borderRadius: effectiveRadius,
+        child: Image.network(
+          WebProxyConfig.resolveRelative(cleanUrl).toString(),
+          width: width,
+          height: height,
+          fit: fit,
+          cacheWidth: calculatedCacheWidth,
+          cacheHeight: calculatedCacheHeight,
+          errorBuilder: (_, _, _) => _buildFallback(),
+        ),
+      );
+    }
+
     // Si un chemin de fichier local est introuvable sur disque, afficher directement le fallback
     if (cleanUrl.startsWith('/') || cleanUrl.startsWith('file://')) {
       return ClipRRect(
@@ -103,9 +122,12 @@ class AppNetworkImage extends StatelessWidget {
     }
 
     // 2. Normalisation réseau des URLs Google User Content / YouTube vers un ratio 1:1 HD carré
-    final effectiveUrl = LocalArtworkService.normalizeArtworkUrl(cleanUrl);
+    final normalizedUrl = LocalArtworkService.normalizeArtworkUrl(cleanUrl);
+    final effectiveUrl = kIsWeb
+        ? WebProxyConfig.rewriteImageUrl(normalizedUrl)
+        : normalizedUrl;
     final isYoutubeLetterboxed = fit == BoxFit.cover &&
-        LocalArtworkService.isYoutubeLetterboxed(effectiveUrl);
+        LocalArtworkService.isYoutubeLetterboxed(normalizedUrl);
 
     Widget imageWidget = Image.network(
       effectiveUrl,

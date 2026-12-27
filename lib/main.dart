@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:audio_session/audio_session.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -9,7 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'providers/audio_provider.dart';
 import 'theme/app_theme.dart';
-import 'theme/scroll_light_physics.dart';
+import 'utils/platform_env.dart';
+import 'services/web/web_offline_media_store.dart';
 import 'widgets/bottom_nav.dart';
 import 'widgets/fullscreen_player.dart';
 import 'widgets/queue_drawer.dart';
@@ -23,11 +23,13 @@ import 'views/onboarding_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'widgets/apple_music_import_wizard.dart';
 import 'widgets/ghost_candidate_picker_sheet.dart';
+import 'widgets/unofficial_album_picker_sheet.dart';
 import 'models/app_view.dart';
 import 'services/app_update_service.dart';
 import 'services/security/security_check_service.dart';
 import 'services/audio_handler_registry.dart';
 import 'services/audio_player_service.dart';
+import 'widgets/pwa_install_prompt_sheet.dart';
 import 'widgets/update_available_dialog.dart';
 
 Future<void> main() async {
@@ -57,23 +59,31 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 48 * 1024 * 1024; // 48 Mo max
   PaintingBinding.instance.imageCache.maximumSize = 150; // 150 images max
 
-  // Parallélisation du démarrage à froid : préférences, orientation portrait et audio mobile
-  final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+  // Parallélisation du démarrage à froid : préférences, orientation portrait et audio mobile/PWA
+  final isMobile = PlatformEnv.isMobileNative;
   final playerService = AudioPlayerService();
 
-  Future<void> initMobileAudio() async {
-    if (!isMobile) return;
-    try {
-      final session = await AudioSession.instance;
-      await session.configure(const AudioSessionConfiguration.music());
-    } catch (e) {
-      debugPrint('AudioSession init failed: $e');
+  Future<void> initPlatformAudio() async {
+    if (isMobile) {
+      try {
+        final session = await AudioSession.instance;
+        await session.configure(const AudioSessionConfiguration.music());
+      } catch (e) {
+        debugPrint('AudioSession init failed: $e');
+      }
     }
 
-    try {
-      await initAudioService(playerService.player);
-    } catch (e) {
-      debugPrint('AudioService init failed: $e');
+    // Active AudioService sur mobile natif ET sur Web PWA (audio_service_web -> navigator.mediaSession)
+    if (isMobile || kIsWeb) {
+      try {
+        await initAudioService(playerService.player);
+      } catch (e) {
+        debugPrint('AudioService init failed: $e');
+      }
+    }
+
+    if (kIsWeb) {
+      unawaited(WebOfflineMediaStore.instance.requestPersistentStorage());
     }
   }
 
@@ -81,17 +91,21 @@ Future<void> main() async {
   await Future.wait<Object?>([
     prefsFuture,
     AppUpdateService.init(),
-    SystemChrome.setPreferredOrientations([
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]),
-    initMobileAudio(),
+    if (!kIsWeb)
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.portraitDown,
+      ]),
+    initPlatformAudio(),
   ]);
   final hasSeenOnboarding = (await prefsFuture).getBool('has_seen_onboarding') ?? false;
+  // Instanciation immédiate (non-lazy) pour garantir le câblage d'AudioPulseHandler
+  // même lors d'un démarrage headless depuis Android Auto sans Activity active.
+  final audioProvider = AudioProvider(playerService);
 
   runApp(
-    ChangeNotifierProvider(
-      create: (_) => AudioProvider(playerService),
+    ChangeNotifierProvider<AudioProvider>.value(
+      value: audioProvider,
       child: AudioPulseApp(initialHasSeenOnboarding: hasSeenOnboarding),
     ),
   );
@@ -136,12 +150,29 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
     if (_audioProvider != audio) {
       _audioProvider?.playbackErrorNotifier.removeListener(_onPlaybackError);
       _audioProvider?.ghostSelectionNotifier.removeListener(_onGhostSelectionRequested);
+      _audioProvider?.unofficialAlbumSelectionNotifier
+          .removeListener(_onUnofficialAlbumSelectionRequested);
       _audioProvider?.isGhostPickerAttached = false;
+      _audioProvider?.isUnofficialAlbumPickerAttached = false;
       _audioProvider = audio;
       _audioProvider?.isGhostPickerAttached = true;
+      _audioProvider?.isUnofficialAlbumPickerAttached = true;
       _audioProvider?.playbackErrorNotifier.addListener(_onPlaybackError);
       _audioProvider?.ghostSelectionNotifier.addListener(_onGhostSelectionRequested);
+      _audioProvider?.unofficialAlbumSelectionNotifier
+          .addListener(_onUnofficialAlbumSelectionRequested);
     }
+  }
+
+  void _onUnofficialAlbumSelectionRequested() {
+    final audio = _audioProvider;
+    if (!mounted || audio == null) return;
+    final request = audio.unofficialAlbumSelectionNotifier.value;
+    if (request == null || request.isCompleted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || request.isCompleted) return;
+      unawaited(UnofficialAlbumPickerSheet.show(context, request));
+    });
   }
 
   void _onGhostSelectionRequested() {
@@ -175,6 +206,7 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
       if (initial) {
         _requestNotificationPermissionPostFrame();
         _checkForUpdatesPostFrame();
+        _showPwaInstallPromptPostFrame();
       }
     } else {
       _showOnboarding = false;
@@ -194,6 +226,7 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
       if (hasSeen) {
         _requestNotificationPermissionPostFrame();
         _checkForUpdatesPostFrame();
+        _showPwaInstallPromptPostFrame();
       }
     }
   }
@@ -214,10 +247,20 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
     });
   }
 
+  /// Propose une seule fois l'ajout sur l'écran d'accueil lorsque l'app est
+  /// ouverte dans Safari iOS (hors mode standalone).
+  void _showPwaInstallPromptPostFrame() {
+    if (!kIsWeb) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(PwaInstallPromptSheet.showIfRelevant(context));
+    });
+  }
+
   /// Demande la permission `POST_NOTIFICATIONS` (Android 13+) uniquement après
   /// l'attachement de l'arbre UI et l'onboarding pour ne jamais figer le splash screen.
   void _requestNotificationPermissionPostFrame() {
-    if (kIsWeb || !Platform.isAndroid) return;
+    if (!PlatformEnv.isAndroid) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       try {
@@ -232,7 +275,10 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
   void dispose() {
     _audioProvider?.playbackErrorNotifier.removeListener(_onPlaybackError);
     _audioProvider?.ghostSelectionNotifier.removeListener(_onGhostSelectionRequested);
+    _audioProvider?.unofficialAlbumSelectionNotifier
+        .removeListener(_onUnofficialAlbumSelectionRequested);
     _audioProvider?.isGhostPickerAttached = false;
+    _audioProvider?.isUnofficialAlbumPickerAttached = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -340,20 +386,16 @@ class _MainLayoutState extends State<MainLayout> with WidgetsBindingObserver {
                       bottom: false,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 14),
-                        child: NotificationListener<ScrollNotification>(
-                          onNotification:
-                              ScrollLightPhysics.instance.handleScrollNotification,
-                          child: IndexedStack(
-                            index: activeIndex,
-                            children: [
-                              const HomeView(),
-                              _visitedTabs.contains(1) ? const SearchView() : const SizedBox.shrink(),
-                              activeIndex == 2 ? const ArtistView() : const SizedBox.shrink(),
-                              activeIndex == 3 ? const SettingsView() : const SizedBox.shrink(),
-                              activeIndex == 4 ? const QueueImportView() : const SizedBox.shrink(),
-                              activeIndex == 5 ? const ShareView() : const SizedBox.shrink(),
-                            ],
-                          ),
+                        child: IndexedStack(
+                          index: activeIndex,
+                          children: [
+                            const HomeView(),
+                            _visitedTabs.contains(1) ? const SearchView() : const SizedBox.shrink(),
+                            activeIndex == 2 ? const ArtistView() : const SizedBox.shrink(),
+                            activeIndex == 3 ? const SettingsView() : const SizedBox.shrink(),
+                            activeIndex == 4 ? const QueueImportView() : const SizedBox.shrink(),
+                            activeIndex == 5 ? const ShareView() : const SizedBox.shrink(),
+                          ],
                         ),
                       ),
                     ),

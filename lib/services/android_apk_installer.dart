@@ -1,7 +1,6 @@
-import 'dart:io';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import '../utils/platform_env.dart';
 
 /// Pont natif Android pour vérifier la permission d'installation d'APK,
 /// ouvrir les réglages dédiés et déclencher l'installateur système via FileProvider.
@@ -10,7 +9,7 @@ class AndroidApkInstaller {
 
   const AndroidApkInstaller._();
 
-  static bool get isSupported => !kIsWeb && Platform.isAndroid;
+  static bool get isSupported => PlatformEnv.isAndroid;
 
   /// Indique si Audio Pulse est autorisé à installer des paquets APK (Android 8+).
   static Future<bool> canRequestPackageInstalls() async {

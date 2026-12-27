@@ -1,9 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 
 import '../models/track.dart';
 import 'database_service.dart';
+import 'web/web_csv_bridge.dart';
 
 /// Service d'export et d'import de bibliothèque au format CSV ultra-léger (~65 octets/titre),
 /// durci OWASP (bornes taille/lignes, RFC 4180 strict, protection contre l'injection CSV).
@@ -135,7 +137,7 @@ class LibraryCsvService {
     return releases;
   }
 
-  /// Exporte toute la bibliothèque locale vers un fichier `.csv` via la feuille de partage / sauvegarde native.
+  /// Exporte toute la bibliothèque locale vers un fichier `.csv` via la feuille de partage / sauvegarde native (ou Web Share API sur PWA iOS).
   Future<bool> exportLibraryCsv() async {
     final tracks = await DatabaseService.instance.getAllTracks();
     final csv = encodeTracksToCsv(tracks);
@@ -144,6 +146,10 @@ class LibraryCsvService {
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final filename = 'audiopulse_library_$dateTag.csv';
 
+    if (kIsWeb) {
+      return webExportCsvFile(filename, csv);
+    }
+
     final saved = await _channel.invokeMethod<bool>('exportCsv', {
       'filename': filename,
       'content': csv,
@@ -151,9 +157,11 @@ class LibraryCsvService {
     return saved ?? false;
   }
 
-  /// Ouvre le sélecteur de fichier natif `.csv`, valide le contenu et retourne les entrées de synchronisation.
+  /// Ouvre le sélecteur de fichier natif `.csv` (ou `<input type="file">` sur Web PWA), valide le contenu et retourne les entrées de synchronisation.
   Future<List<String>?> pickCsvReleases() async {
-    final raw = await _channel.invokeMethod<String>('pickCsv');
+    final raw = kIsWeb
+        ? await webPickCsvFile(maxBytes: maxCsvBytes)
+        : await _channel.invokeMethod<String>('pickCsv');
     if (raw == null) return null;
     return parseCsvToSyncReleases(raw);
   }

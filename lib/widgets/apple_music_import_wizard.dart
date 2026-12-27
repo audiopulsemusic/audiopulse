@@ -1,5 +1,3 @@
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +6,7 @@ import '../services/fetch/apple_music_service.dart';
 import '../services/library_csv_service.dart';
 import '../services/library_sync_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/platform_env.dart';
 
 enum ImportStep { intro, scanning, confirm, importing, success }
 
@@ -23,7 +22,7 @@ class AppleMusicImportWizard extends StatefulWidget {
 
   /// Affiche l'assistant d'importation Apple Music (iOS & macOS uniquement).
   static void show(BuildContext context) {
-    if (kIsWeb || (!Platform.isMacOS && !Platform.isIOS)) return;
+    if (!PlatformEnv.isAppleNative) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -32,9 +31,8 @@ class AppleMusicImportWizard extends StatefulWidget {
     );
   }
 
-  /// Affiche le même assistant configuré pour l'importation d'un fichier CSV (Android, iOS & macOS).
+  /// Affiche le même assistant configuré pour l'importation d'un fichier CSV (Android, iOS, macOS & Web PWA).
   static void showCsv(BuildContext context) {
-    if (kIsWeb) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
