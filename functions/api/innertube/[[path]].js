@@ -5,6 +5,9 @@ const ALLOWED_HOSTS = new Set([
   'youtubei.googleapis.com',
 ]);
 const MAX_BODY_BYTES = 64 * 1024;
+const FALLBACK_HOST = 'www.youtube.com';
+const BLOCKED_HOST_TTL_MS = 10 * 60 * 1000;
+const BLOCKED_HOSTS = new Map();
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('Origin');
@@ -54,10 +57,19 @@ export async function onRequestPost({ request, params, env }) {
   }
 
   const incomingUrl = new URL(request.url);
-  const upstreamUrl = new URL(`https://${targetHost}/youtubei/v1/${endpoint}`);
-  if (incomingUrl.search) {
-    upstreamUrl.search = incomingUrl.search;
-  }
+  const blockedUntil = BLOCKED_HOSTS.get(targetHost) || 0;
+  const effectiveHost =
+    targetHost !== FALLBACK_HOST && Date.now() < blockedUntil
+      ? FALLBACK_HOST
+      : targetHost;
+
+  const buildUpstreamUrl = (host) => {
+    const u = new URL(`https://${host}/youtubei/v1/${endpoint}`);
+    if (incomingUrl.search) {
+      u.search = incomingUrl.search;
+    }
+    return u.toString();
+  };
 
   const upstreamHeaders = new Headers({
     'Content-Type': 'application/json',
@@ -78,11 +90,27 @@ export async function onRequestPost({ request, params, env }) {
     if (val) upstreamHeaders.set(headerName, val);
   }
 
-  const upstream = await fetch(upstreamUrl.toString(), {
+  let upstream = await fetch(buildUpstreamUrl(effectiveHost), {
     method: 'POST',
     headers: upstreamHeaders,
     body: bodyText,
   });
+
+  // Cloudflare Edge IPs occasionally receive 403/429 on `music.youtube.com`
+  // or `youtubei.googleapis.com` while `www.youtube.com` accepts the exact
+  // same `WEB_REMIX` InnerTube payload and returns full YouTube Music JSON.
+  if (
+    effectiveHost !== FALLBACK_HOST &&
+    (upstream.status === 403 || upstream.status === 429)
+  ) {
+    await upstream.body?.cancel();
+    BLOCKED_HOSTS.set(effectiveHost, Date.now() + BLOCKED_HOST_TTL_MS);
+    upstream = await fetch(buildUpstreamUrl(FALLBACK_HOST), {
+      method: 'POST',
+      headers: upstreamHeaders,
+      body: bodyText,
+    });
+  }
 
   const responseHeaders = new Headers({
     'Content-Type': upstream.headers.get('Content-Type') || 'application/json; charset=utf-8',
