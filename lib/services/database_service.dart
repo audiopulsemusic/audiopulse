@@ -57,7 +57,23 @@ class DatabaseService {
   Future<Database> _openSharedDatabase() async {
     try {
       final dbPath = await _resolveDatabasePath();
-      final db = await _openDatabaseAt(dbPath, version: schemaVersion);
+      final Database db;
+      if (kIsWeb) {
+        Database? opened;
+        try {
+          opened = await _openDatabaseAt(dbPath, version: schemaVersion)
+              .timeout(const Duration(seconds: 4));
+        } catch (_) {
+          // Fallback en mémoire (ex: navigation privée iOS ou IndexedDB bloqué)
+          opened = await _openDatabaseAt(
+            inMemoryDatabasePath,
+            version: schemaVersion,
+          );
+        }
+        db = opened;
+      } else {
+        db = await _openDatabaseAt(dbPath, version: schemaVersion);
+      }
       // A pre-existing database (which never runs onCreate) lacks the mock
       // playlists. Seed them idempotently for the real app so the initial
       // library converges on the fresh-install layout.
@@ -348,7 +364,10 @@ class DatabaseService {
 
   DatabaseFactory _resolveFactory() {
     if (kIsWeb) {
-      return databaseFactoryFfiWeb;
+      // Sur iOS/iPadOS Home Screen Standalone PWA, SharedWorker/WebWorker + IndexedDB
+      // dans sqflite_sw.js se bloque silencieusement (alors qu'il marche sur macOS).
+      // databaseFactoryFfiWebNoWebWorker exécute sqlite3.wasm directement sans worker.
+      return databaseFactoryFfiWebNoWebWorker;
     }
     _setupPlatformFactory();
     if (Platform.isMacOS || Platform.isLinux || Platform.isWindows) {
@@ -1213,16 +1232,22 @@ class DatabaseService {
   /// The payload is intentionally opaque JSON: callers keep all raw text and
   /// network identifiers without forcing them through model-specific columns.
   Future<String?> readSearchCache(String cacheKey) async {
-    final db = await database;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final rows = await db.query(
-      'search_cache',
-      columns: ['payload'],
-      where: 'cacheKey = ? AND expiresAt > ?',
-      whereArgs: [cacheKey, now],
-      limit: 1,
-    );
-    return rows.isEmpty ? null : rows.first['payload'] as String?;
+    try {
+      final db = kIsWeb
+          ? await database.timeout(const Duration(milliseconds: 1500))
+          : await database;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final rows = await db.query(
+        'search_cache',
+        columns: ['payload'],
+        where: 'cacheKey = ? AND expiresAt > ?',
+        whereArgs: [cacheKey, now],
+        limit: 1,
+      );
+      return rows.isEmpty ? null : rows.first['payload'] as String?;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> writeSearchCache({

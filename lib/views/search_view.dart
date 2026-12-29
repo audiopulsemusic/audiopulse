@@ -28,6 +28,8 @@ class SearchView extends StatefulWidget {
 
 class _SearchViewState extends State<SearchView> {
   final _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode();
+  String _lastSubmittedQuery = '';
   List<Track> _onlineResults = [];
   SearchEngineResponse? _searchResults;
   bool _isSearchingOnline = false;
@@ -120,6 +122,7 @@ class _SearchViewState extends State<SearchView> {
   @override
   void initState() {
     super.initState();
+    _searchFocusNode.addListener(_onSearchFocusChanged);
     _loadSearchHistory();
     DatabaseService.instance.searchHistoryGeneration.addListener(_loadSearchHistory);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -178,6 +181,7 @@ class _SearchViewState extends State<SearchView> {
 
       setState(() {
         _searchController.text = persisted.query;
+        _lastSubmittedQuery = persisted.query.trim();
         _searchController.selection = TextSelection.fromPosition(
           TextPosition(offset: persisted.query.length),
         );
@@ -196,10 +200,23 @@ class _SearchViewState extends State<SearchView> {
     });
   }
 
+  void _onSearchFocusChanged() {
+    if (_searchFocusNode.hasFocus || !mounted) return;
+    // Sur iOS/iPadOS Safari PWA, fermer le clavier via "OK" ou le bouton clavier
+    // retire le focus sans toujours émettre `onSubmitted`. On lance alors la recherche
+    // si le texte saisi n'a pas encore été soumis.
+    final q = _searchController.text.trim();
+    if (q.isNotEmpty && q != _lastSubmittedQuery && !_isSearchingOnline) {
+      _performSearch(q, unfocus: false);
+    }
+  }
+
   @override
   void dispose() {
     _targetArtistToken?.cancel();
     _targetArtistToken = null;
+    _searchFocusNode.removeListener(_onSearchFocusChanged);
+    _searchFocusNode.dispose();
     DatabaseService.instance.searchHistoryGeneration.removeListener(_loadSearchHistory);
     _audioProvider?.pendingSearchQuery.removeListener(_onPendingSearchQuery);
     _audioProvider?.removeListener(_onAudioViewChanged);
@@ -213,6 +230,7 @@ class _SearchViewState extends State<SearchView> {
     final rawQuery = query.trim();
 
     if (rawQuery.isEmpty) {
+      _lastSubmittedQuery = '';
       _targetArtistToken?.cancel();
       _targetArtistToken = null;
       _searchGeneration++;
@@ -437,6 +455,7 @@ class _SearchViewState extends State<SearchView> {
   Future<void> _performSearch(String query, {bool unfocus = false}) async {
     final rawQuery = query.trim();
     if (rawQuery.isEmpty) return;
+    _lastSubmittedQuery = rawQuery;
     _targetArtistToken?.cancel();
     _targetArtistToken = null;
     final searchGen = ++_searchGeneration;
@@ -447,28 +466,48 @@ class _SearchViewState extends State<SearchView> {
 
     if (!mounted || searchGen != _searchGeneration) return;
 
-    // 1. Sauvegarder dans l'historique de recherche SQLite
-    unawaited(DatabaseService.instance.addSearchHistory(rawQuery).then((_) => _loadSearchHistory()));
-
-    // 2. Recherche locale instantanée (0 ms, Offline-First)
-    final localMatches = await DatabaseService.instance.searchLocalTracks(rawQuery, limit: 5);
-    if (!mounted || searchGen != _searchGeneration) return;
-
+    // Affiche immédiatement l'état de chargement avant tout accès SQLite/IndexedDB
     setState(() {
       _isSearchingOnline = true;
-      _isResolvingTarget = localMatches.isEmpty;
+      _isResolvingTarget = true;
       _isResolvingAlbums = false;
       _artistAvatarUrl = '';
       _targetedTrack = null;
-      _onlineResults = localMatches.take(3).toList();
       _matchedReleaseAlbum = null;
       _matchedPlaylist = null;
       _artistReleases = [];
       _artistPlaylists = [];
     });
 
+    // 1. Sauvegarder dans l'historique de recherche SQLite (non bloquant)
+    unawaited(
+      DatabaseService.instance
+          .addSearchHistory(rawQuery)
+          .then((_) => _loadSearchHistory())
+          .catchError((_) {}),
+    );
+
+    // 2. Recherche locale instantanée (protégée par timeout pour ne jamais bloquer le réseau)
+    List<Track> localMatches = const [];
+    try {
+      localMatches = await DatabaseService.instance
+          .searchLocalTracks(rawQuery, limit: 5)
+          .timeout(const Duration(milliseconds: 1500));
+    } catch (_) {
+      localMatches = const [];
+    }
+    if (!mounted || searchGen != _searchGeneration) return;
+
     if (localMatches.isNotEmpty) {
+      setState(() {
+        _isResolvingTarget = false;
+        _onlineResults = localMatches.take(3).toList();
+      });
       _targetArtist(localMatches.first, localResults: localMatches, generation: searchGen);
+    } else {
+      setState(() {
+        _onlineResults = [];
+      });
     }
 
     try {
@@ -661,19 +700,25 @@ class _SearchViewState extends State<SearchView> {
             ],
             child: Row(
               children: [
-                const Padding(
-                  padding: EdgeInsets.only(left: 14),
-                  child: Icon(LucideIcons.search, color: AppTheme.textPrimary, size: 19),
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: IconButton(
+                    onPressed: () => _submitSearch(),
+                    tooltip: 'Rechercher',
+                    icon: const Icon(LucideIcons.search, color: AppTheme.textPrimary, size: 19),
+                  ),
                 ),
                 Expanded(
                   child: TextField(
                     controller: _searchController,
+                    focusNode: _searchFocusNode,
                     onChanged: _onQueryChanged,
                     onSubmitted: (q) => _submitSearch(q),
+                    onEditingComplete: () => _submitSearch(),
                     textInputAction: TextInputAction.search,
                     style: const TextStyle(fontSize: 13, color: Colors.white),
                     decoration: InputDecoration(
-                      hintText: 'Titre, artiste (Appuyez sur Entrée)...',
+                      hintText: 'Titre, artiste...',
                       hintStyle: const TextStyle(fontSize: 12, color: AppTheme.textMuted),
                       suffixIcon: _isSearchingOnline
                           ? const Padding(
@@ -688,28 +733,40 @@ class _SearchViewState extends State<SearchView> {
                               ),
                             )
                           : (_searchController.text.isNotEmpty
-                              ? IconButton(
-                                  onPressed: () {
-                                    _searchController.clear();
-                                    setState(() {
-                                      _onlineResults = [];
-                                      _searchResults = null;
-                                      _isSearchingOnline = false;
-                                      _artistAvatarUrl = '';
-                                      _targetedTrack = null;
-                                      _matchedReleaseAlbum = null;
-                                      _matchedPlaylist = null;
-                                      _artistReleases = [];
-                                      _artistPlaylists = [];
-                                      _uniqueCandidateArtists = [];
-                                      _showArtistSelector = false;
-                                    });
-                                  },
-                                  icon: const Icon(LucideIcons.x, size: 16, color: AppTheme.textMuted),
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        _lastSubmittedQuery = '';
+                                        setState(() {
+                                          _onlineResults = [];
+                                          _searchResults = null;
+                                          _isSearchingOnline = false;
+                                          _artistAvatarUrl = '';
+                                          _targetedTrack = null;
+                                          _matchedReleaseAlbum = null;
+                                          _matchedPlaylist = null;
+                                          _artistReleases = [];
+                                          _artistPlaylists = [];
+                                          _uniqueCandidateArtists = [];
+                                          _showArtistSelector = false;
+                                        });
+                                      },
+                                      tooltip: 'Effacer',
+                                      icon: const Icon(LucideIcons.x, size: 16, color: AppTheme.textMuted),
+                                    ),
+                                    IconButton(
+                                      onPressed: () => _submitSearch(),
+                                      tooltip: 'Lancer la recherche',
+                                      icon: const Icon(LucideIcons.arrow_right, size: 17, color: AppTheme.textPrimary),
+                                    ),
+                                  ],
                                 )
                               : null),
                       filled: false,
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
                       border: InputBorder.none,
                     ),
                   ),
