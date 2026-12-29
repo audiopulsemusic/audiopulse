@@ -1,7 +1,7 @@
 // AudioPulse PWA Service Worker
 // Lightweight App Shell cache (metadata & UI only — no offline media storage).
 
-const SHELL_CACHE = 'audiopulse-shell-v5';
+const SHELL_CACHE = 'audiopulse-shell-v6';
 
 const PRECACHE_URLS = [
   './',

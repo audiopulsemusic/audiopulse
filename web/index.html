@@ -37,7 +37,7 @@
       -webkit-touch-callout: none;
       -webkit-user-select: none;
       user-select: none;
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
     }
 
     #ap-splash {
@@ -86,6 +86,121 @@
       0% { transform: translateX(-100%); }
       100% { transform: translateX(200%); }
     }
+
+    #ap-install-gate {
+      position: fixed;
+      inset: 0;
+      z-index: 10000;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 24px env(safe-area-inset-bottom, 24px);
+      background: radial-gradient(circle at 50% 32%, rgba(255, 255, 255, 0.08), #000000 58%);
+      text-align: center;
+      box-sizing: border-box;
+    }
+
+    #ap-install-gate.visible {
+      display: flex;
+    }
+
+    .ap-gate-logo {
+      width: 88px;
+      height: 88px;
+      border-radius: 22px;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.14);
+      margin-bottom: 20px;
+    }
+
+    .ap-gate-title {
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin: 0 0 8px;
+      color: #ffffff;
+    }
+
+    .ap-gate-subtitle {
+      font-size: 14px;
+      line-height: 1.45;
+      color: rgba(255, 255, 255, 0.68);
+      max-width: 310px;
+      margin: 0 0 28px;
+    }
+
+    .ap-gate-btn {
+      appearance: none;
+      border: none;
+      border-radius: 999px;
+      background: #ffffff;
+      color: #000000;
+      font-size: 15px;
+      font-weight: 700;
+      padding: 15px 30px;
+      min-width: 240px;
+      cursor: pointer;
+      box-shadow: 0 10px 28px rgba(255, 255, 255, 0.16);
+      transition: transform 120ms ease, opacity 120ms ease;
+    }
+
+    .ap-gate-btn:active {
+      transform: scale(0.97);
+    }
+
+    .ap-gate-btn[hidden] {
+      display: none;
+    }
+
+    .ap-gate-steps {
+      width: 100%;
+      max-width: 320px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 20px;
+      padding: 18px 18px;
+      text-align: left;
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .ap-gate-steps[hidden] {
+      display: none;
+    }
+
+    .ap-gate-step {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13.5px;
+      line-height: 1.4;
+      color: rgba(255, 255, 255, 0.88);
+    }
+
+    .ap-gate-num {
+      width: 24px;
+      height: 24px;
+      flex-shrink: 0;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .ap-gate-note {
+      margin-top: 20px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: rgba(255, 255, 255, 0.45);
+      max-width: 300px;
+    }
   </style>
 </head>
 <body>
@@ -94,44 +209,162 @@
     <div class="ap-bar"></div>
   </div>
 
+  <main id="ap-install-gate" role="dialog" aria-labelledby="ap-gate-title">
+    <img class="ap-gate-logo" src="icons/Icon-512.png" alt="Audio Pulse">
+    <h1 id="ap-gate-title" class="ap-gate-title">Audio Pulse</h1>
+    <p id="ap-gate-subtitle" class="ap-gate-subtitle">
+      Installez l'application sur votre écran d'accueil pour accéder au lecteur plein écran.
+    </p>
+
+    <button id="ap-install-btn" class="ap-gate-btn" type="button" hidden>
+      Installer Audio Pulse
+    </button>
+
+    <div id="ap-ios-steps" class="ap-gate-steps" hidden>
+      <div class="ap-gate-step">
+        <span class="ap-gate-num">1</span>
+        <span>Touchez le bouton <strong>Partager</strong> dans Safari.</span>
+      </div>
+      <div class="ap-gate-step">
+        <span class="ap-gate-num">2</span>
+        <span>Choisissez <strong>« Sur l'écran d'accueil »</strong> puis <strong>Ajouter</strong>.</span>
+      </div>
+    </div>
+
+    <div id="ap-generic-steps" class="ap-gate-steps" hidden>
+      <div class="ap-gate-step">
+        <span class="ap-gate-num">1</span>
+        <span>Ouvrez le menu de votre navigateur (<strong>⋮</strong> ou <strong>⋯</strong>).</span>
+      </div>
+      <div class="ap-gate-step">
+        <span class="ap-gate-num">2</span>
+        <span>Touchez <strong>« Installer l'application »</strong> ou <strong>« Ajouter à l'écran d'accueil »</strong>.</span>
+      </div>
+    </div>
+
+    <p id="ap-gate-note" class="ap-gate-note">
+      Déjà installée ? Ouvrez Audio Pulse directement depuis votre écran d'accueil.
+    </p>
+  </main>
+
   <script>
-    if ('caches' in window && navigator.onLine) {
-      caches.keys().then(function (keys) {
-        return Promise.all(
-          keys
-            .filter(function (k) { return k.indexOf('audiopulse-shell-') === 0; })
-            .map(function (k) { return caches.delete(k); })
-        );
-      }).catch(function () {});
-    }
+    (function () {
+      var isStandalone =
+        (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+        window.navigator.standalone === true;
 
-    if ('serviceWorker' in navigator) {
-      var hadController = !!navigator.serviceWorker.controller;
-      navigator.serviceWorker.addEventListener('controllerchange', function () {
-        if (!hadController) return;
-        if (sessionStorage.getItem('ap_sw_reloaded') === '1') return;
-        sessionStorage.setItem('ap_sw_reloaded', '1');
-        window.location.reload();
-      });
+      var host = window.location.hostname;
+      var isLocalDev = host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 
-      window.addEventListener('load', function () {
-        navigator.serviceWorker
-          .register('./pwa_sw.js', { scope: './', updateViaCache: 'none' })
-          .then(function (reg) { return reg.update(); })
-          .catch(function () {});
-      });
-    }
-
-    window.addEventListener('flutter-first-frame', function () {
-      var splash = document.getElementById('ap-splash');
-      if (splash) {
-        splash.classList.add('hidden');
-        setTimeout(function () { splash.remove(); }, 260);
+      if ('caches' in window && navigator.onLine) {
+        caches.keys().then(function (keys) {
+          return Promise.all(
+            keys
+              .filter(function (k) { return k.indexOf('audiopulse-shell-') === 0; })
+              .map(function (k) { return caches.delete(k); })
+          );
+        }).catch(function () {});
       }
-    });
-  </script>
 
-  <script src="yt_iframe_engine.js" defer></script>
-  <script src="flutter_bootstrap.js" async></script>
+      if ('serviceWorker' in navigator) {
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (!hadController) return;
+          if (sessionStorage.getItem('ap_sw_reloaded') === '1') return;
+          sessionStorage.setItem('ap_sw_reloaded', '1');
+          window.location.reload();
+        });
+
+        window.addEventListener('load', function () {
+          navigator.serviceWorker
+            .register('./pwa_sw.js', { scope: './', updateViaCache: 'none' })
+            .then(function (reg) { return reg.update(); })
+            .catch(function () {});
+        });
+      }
+
+      if (isStandalone || isLocalDev) {
+        window.addEventListener('flutter-first-frame', function () {
+          var splash = document.getElementById('ap-splash');
+          if (splash) {
+            splash.classList.add('hidden');
+            setTimeout(function () { splash.remove(); }, 260);
+          }
+        });
+
+        var ytScript = document.createElement('script');
+        ytScript.src = 'yt_iframe_engine.js';
+        ytScript.defer = true;
+        document.body.appendChild(ytScript);
+
+        var bootScript = document.createElement('script');
+        bootScript.src = 'flutter_bootstrap.js';
+        bootScript.async = true;
+        document.body.appendChild(bootScript);
+        return;
+      }
+
+      // Hard install gate for direct non-PWA browser visits (instant, no Flutter download).
+      var splash = document.getElementById('ap-splash');
+      if (splash) splash.remove();
+
+      var gate = document.getElementById('ap-install-gate');
+      var btn = document.getElementById('ap-install-btn');
+      var subtitle = document.getElementById('ap-gate-subtitle');
+      var iosSteps = document.getElementById('ap-ios-steps');
+      var genericSteps = document.getElementById('ap-generic-steps');
+      var note = document.getElementById('ap-gate-note');
+
+      var ua = (navigator.userAgent || '').toLowerCase();
+      var isIos =
+        ua.indexOf('iphone') !== -1 ||
+        ua.indexOf('ipad') !== -1 ||
+        ua.indexOf('ipod') !== -1 ||
+        (ua.indexOf('macintosh') !== -1 && navigator.maxTouchPoints > 1);
+
+      gate.classList.add('visible');
+      if (isIos) {
+        iosSteps.hidden = false;
+      } else {
+        genericSteps.hidden = false;
+      }
+
+      var deferredPrompt = null;
+
+      window.addEventListener('beforeinstallprompt', function (event) {
+        event.preventDefault();
+        deferredPrompt = event;
+        genericSteps.hidden = true;
+        iosSteps.hidden = true;
+        btn.hidden = false;
+      });
+
+      btn.addEventListener('click', function () {
+        if (!deferredPrompt) return;
+        var promptEvent = deferredPrompt;
+        deferredPrompt = null;
+        promptEvent.prompt();
+        promptEvent.userChoice.then(function (choice) {
+          if (choice && choice.outcome === 'accepted') {
+            btn.hidden = true;
+            subtitle.textContent = 'Installation lancée ! Ouvrez Audio Pulse depuis votre écran d\'accueil.';
+            note.textContent = 'Vous pouvez fermer cet onglet.';
+          } else {
+            genericSteps.hidden = false;
+          }
+        }).catch(function () {
+          genericSteps.hidden = false;
+        });
+      });
+
+      window.addEventListener('appinstalled', function () {
+        btn.hidden = true;
+        iosSteps.hidden = true;
+        genericSteps.hidden = true;
+        subtitle.textContent = 'Audio Pulse est installé ! Ouvrez-le depuis votre écran d\'accueil.';
+        note.textContent = 'Vous pouvez fermer cet onglet.';
+      });
+    })();
+  </script>
 </body>
 </html>
