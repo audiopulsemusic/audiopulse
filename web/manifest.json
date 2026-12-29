@@ -9,7 +9,7 @@
     "theme_color": "#000000",
     "description": "Lecteur audio Hi-Fi OLED avec bibliothèque et playlists.",
     "orientation": "portrait-primary",
-    "categories": ["music", "entertainment"],
+    "categories": ["music", "audio", "entertainment"],
     "prefer_related_applications": false,
     "icons": [
         {

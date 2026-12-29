@@ -7,6 +7,7 @@
 -keep class io.flutter.plugins.** { *; }
 -keep class com.ryanheise.audioservice.** { *; }
 -keep class com.ryanheise.just_audio.** { *; }
+-keep class com.audiopulse.audiopulse_flutter.** { *; }
 -keep class androidx.media.** { *; }
 -keep class androidx.media3.** { *; }
 -keep class com.google.android.exoplayer2.** { *; }

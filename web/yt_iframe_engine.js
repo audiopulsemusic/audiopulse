@@ -107,6 +107,14 @@
     }
   }
 
+  function configureWebAudioSession() {
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch (_) {}
+  }
+
   function ensureHostElement() {
     var existing = document.getElementById('ap-yt-host');
     if (existing) return existing;
@@ -268,6 +276,7 @@
       }
 
       var seq = ++loadSeq;
+      configureWebAudioSession();
       stopPolling();
       settlePendingLoad(null);
       isActiveVideo = true;
@@ -300,6 +309,7 @@
     },
 
     play: function () {
+      configureWebAudioSession();
       if (!player) return;
       try {
         player.playVideo();

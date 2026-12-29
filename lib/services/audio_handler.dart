@@ -227,8 +227,14 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
       ProcessingState.ready => AudioProcessingState.ready,
       ProcessingState.completed => AudioProcessingState.completed,
     };
+    final effectivePlaying = playing || _isTransitioningTrack;
     playbackState.add(playbackState.value.copyWith(
-      playing: playing || _isTransitioningTrack,
+      controls: [
+        MediaControl.skipToPrevious,
+        if (effectivePlaying) MediaControl.pause else MediaControl.play,
+        MediaControl.skipToNext,
+      ],
+      playing: effectivePlaying,
       processingState:
           _isTransitioningTrack ? AudioProcessingState.loading : mappedState,
       updatePosition: position,

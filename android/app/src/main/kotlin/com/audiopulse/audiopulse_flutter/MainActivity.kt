@@ -3,6 +3,7 @@ package com.audiopulse.audiopulse_flutter
 import android.app.Activity
 import android.app.SearchManager
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +35,7 @@ class MainActivity: AudioServiceActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         captureVoiceSearchIntent(intent, dispatchLive = false)
     }
 
