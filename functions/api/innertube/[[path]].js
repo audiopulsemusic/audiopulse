@@ -5,9 +5,10 @@ const ALLOWED_HOSTS = new Set([
   'youtubei.googleapis.com',
 ]);
 const MAX_BODY_BYTES = 64 * 1024;
-const FALLBACK_HOST = 'www.youtube.com';
-const BLOCKED_HOST_TTL_MS = 10 * 60 * 1000;
-const BLOCKED_HOSTS = new Map();
+// Cloudflare Edge IPs frequently hang (15-20s) and return 403/429 on
+// `music.youtube.com`, whereas `www.youtube.com` accepts the exact same
+// `WEB_REMIX` InnerTube payload and responds in ~500ms with full YTM JSON.
+const UPSTREAM_HOST = 'www.youtube.com';
 
 function corsHeaders(request, env) {
   const origin = request.headers.get('Origin');
@@ -46,7 +47,7 @@ export async function onRequestPost({ request, params, env }) {
     return new Response('Unsupported InnerTube endpoint', { status: 400 });
   }
 
-  const targetHost = (request.headers.get('X-AP-Target-Host') || 'www.youtube.com').toLowerCase();
+  const targetHost = (request.headers.get('X-AP-Target-Host') || UPSTREAM_HOST).toLowerCase();
   if (!ALLOWED_HOSTS.has(targetHost)) {
     return new Response('Disallowed target host', { status: 403 });
   }
@@ -57,30 +58,20 @@ export async function onRequestPost({ request, params, env }) {
   }
 
   const incomingUrl = new URL(request.url);
-  const blockedUntil = BLOCKED_HOSTS.get(targetHost) || 0;
-  const effectiveHost =
-    targetHost !== FALLBACK_HOST && Date.now() < blockedUntil
-      ? FALLBACK_HOST
-      : targetHost;
-
-  const buildUpstreamUrl = (host) => {
-    const u = new URL(`https://${host}/youtubei/v1/${endpoint}`);
-    if (incomingUrl.search) {
-      u.search = incomingUrl.search;
-    }
-    return u.toString();
-  };
+  const upstreamUrl = new URL(`https://${UPSTREAM_HOST}/youtubei/v1/${endpoint}`);
+  if (incomingUrl.search) {
+    upstreamUrl.search = incomingUrl.search;
+  }
 
   const upstreamHeaders = new Headers({
     'Content-Type': 'application/json',
     'Accept': 'application/json',
     'Accept-Language': 'fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Origin': `https://${UPSTREAM_HOST}`,
   });
 
   const ua = request.headers.get('X-AP-User-Agent');
   if (ua) upstreamHeaders.set('User-Agent', ua);
-  const origin = request.headers.get('X-AP-Origin');
-  if (origin) upstreamHeaders.set('Origin', origin);
   for (const headerName of [
     'X-YouTube-Client-Name',
     'X-YouTube-Client-Version',
@@ -90,27 +81,11 @@ export async function onRequestPost({ request, params, env }) {
     if (val) upstreamHeaders.set(headerName, val);
   }
 
-  let upstream = await fetch(buildUpstreamUrl(effectiveHost), {
+  const upstream = await fetch(upstreamUrl.toString(), {
     method: 'POST',
     headers: upstreamHeaders,
     body: bodyText,
   });
-
-  // Cloudflare Edge IPs occasionally receive 403/429 on `music.youtube.com`
-  // or `youtubei.googleapis.com` while `www.youtube.com` accepts the exact
-  // same `WEB_REMIX` InnerTube payload and returns full YouTube Music JSON.
-  if (
-    effectiveHost !== FALLBACK_HOST &&
-    (upstream.status === 403 || upstream.status === 429)
-  ) {
-    await upstream.body?.cancel();
-    BLOCKED_HOSTS.set(effectiveHost, Date.now() + BLOCKED_HOST_TTL_MS);
-    upstream = await fetch(buildUpstreamUrl(FALLBACK_HOST), {
-      method: 'POST',
-      headers: upstreamHeaders,
-      body: bodyText,
-    });
-  }
 
   const responseHeaders = new Headers({
     'Content-Type': upstream.headers.get('Content-Type') || 'application/json; charset=utf-8',

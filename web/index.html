@@ -5,14 +5,14 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <meta name="description" content="Audio Pulse — Lecteur audio Hi-Fi OLED avec bibliothèque et playlists.">
   <meta name="theme-color" content="#000000">
 
   <!-- iOS Safari Standalone PWA meta tags & icons -->
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
   <meta name="apple-mobile-web-app-title" content="Audio Pulse">
   <link rel="apple-touch-icon" sizes="192x192" href="icons/Icon-192.png">
   <link rel="apple-touch-icon" sizes="512x512" href="icons/Icon-512.png">
@@ -25,14 +25,18 @@
 
   <style>
     html, body {
+      position: fixed;
+      inset: 0;
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
+      height: 100dvh;
       background-color: #000000;
       color: #ffffff;
       overflow: hidden;
       overscroll-behavior: none;
+      touch-action: manipulation;
       -webkit-tap-highlight-color: transparent;
       -webkit-touch-callout: none;
       -webkit-user-select: none;
@@ -231,6 +235,17 @@
       </div>
     </div>
 
+    <div id="ap-macos-safari-steps" class="ap-gate-steps" hidden>
+      <div class="ap-gate-step">
+        <span class="ap-gate-num">1</span>
+        <span>Cliquez sur le bouton <strong>Partager</strong> dans Safari.</span>
+      </div>
+      <div class="ap-gate-step">
+        <span class="ap-gate-num">2</span>
+        <span>Choisissez <strong>« Ajouter au Dock »</strong> puis <strong>Ajouter</strong>.</span>
+      </div>
+    </div>
+
     <div id="ap-generic-steps" class="ap-gate-steps" hidden>
       <div class="ap-gate-step">
         <span class="ap-gate-num">1</span>
@@ -284,7 +299,25 @@
       }
 
       if (isStandalone || isLocalDev) {
+        // Prevent iOS/iPadOS WebKit keyboard/viewport drift from offsetting Flutter hit-testing.
+        var resetViewportScroll = function () {
+          if (window.scrollX !== 0 || window.scrollY !== 0) {
+            window.scrollTo(0, 0);
+          }
+        };
+        window.addEventListener('focusout', function () {
+          setTimeout(resetViewportScroll, 60);
+        });
+        window.addEventListener('resize', resetViewportScroll);
+        window.addEventListener('orientationchange', function () {
+          setTimeout(resetViewportScroll, 120);
+        });
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener('resize', resetViewportScroll);
+        }
+
         window.addEventListener('flutter-first-frame', function () {
+          resetViewportScroll();
           var splash = document.getElementById('ap-splash');
           if (splash) {
             splash.classList.add('hidden');
@@ -312,6 +345,7 @@
       var btn = document.getElementById('ap-install-btn');
       var subtitle = document.getElementById('ap-gate-subtitle');
       var iosSteps = document.getElementById('ap-ios-steps');
+      var macSafariSteps = document.getElementById('ap-macos-safari-steps');
       var genericSteps = document.getElementById('ap-generic-steps');
       var note = document.getElementById('ap-gate-note');
 
@@ -321,10 +355,19 @@
         ua.indexOf('ipad') !== -1 ||
         ua.indexOf('ipod') !== -1 ||
         (ua.indexOf('macintosh') !== -1 && navigator.maxTouchPoints > 1);
+      var isMacSafari =
+        !isIos &&
+        ua.indexOf('macintosh') !== -1 &&
+        ua.indexOf('safari') !== -1 &&
+        ua.indexOf('chrome') === -1 &&
+        ua.indexOf('chromium') === -1 &&
+        ua.indexOf('edg') === -1;
 
       gate.classList.add('visible');
       if (isIos) {
         iosSteps.hidden = false;
+      } else if (isMacSafari) {
+        macSafariSteps.hidden = false;
       } else {
         genericSteps.hidden = false;
       }
