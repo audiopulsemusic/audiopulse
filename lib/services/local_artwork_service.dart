@@ -11,7 +11,6 @@ import 'fetch/yt_utils.dart';
 import 'network/network_guard.dart';
 import 'network/url_security_policy.dart';
 import 'network/web_proxy_config.dart';
-import 'web/web_offline_media_store.dart';
 
 /// Manages atomic local disk storage and offline resolution for album covers
 /// and artist artwork.
@@ -280,15 +279,8 @@ class LocalArtworkService {
     bool? useAndroidContentUri,
   }) {
     if (kIsWeb) {
-      if (localCoverPath != null &&
-          localCoverPath.trim().startsWith('/offline-media/')) {
-        return WebProxyConfig.resolveRelative(localCoverPath.trim());
-      }
       final clean = urlOrPath.trim();
       if (clean.isEmpty) return null;
-      if (clean.startsWith('/offline-media/')) {
-        return WebProxyConfig.resolveRelative(clean);
-      }
       final rewritten = WebProxyConfig.rewriteImageUrl(
         normalizeArtworkUrl(clean),
       );
@@ -338,14 +330,7 @@ class LocalArtworkService {
     if (clean.isEmpty) return null;
 
     if (kIsWeb) {
-      if (clean.startsWith('/offline-media/')) return clean;
-      final normalized = normalizeArtworkUrl(clean);
-      if (!UrlSecurityPolicy.isSafePublicHttps(normalized)) return null;
-      final hash = hashArtworkKey(normalized);
-      final proxied = WebProxyConfig.rewriteImageUrl(normalized);
-      final uri = Uri.tryParse(proxied);
-      if (uri == null) return null;
-      return WebOfflineMediaStore.instance.cacheArtwork(hash, uri);
+      return null;
     }
 
     if (clean.startsWith('/') || clean.startsWith('file://')) {
@@ -509,7 +494,6 @@ class LocalArtworkService {
     _hashToLocalPath.clear();
     _isIndexLoaded = true;
     if (kIsWeb) {
-      await WebOfflineMediaStore.instance.clearAll();
       return;
     }
     final dir = await _getCoversDirectory();

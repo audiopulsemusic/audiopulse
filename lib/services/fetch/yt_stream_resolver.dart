@@ -12,14 +12,11 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import '../../models/track.dart';
 import '../../utils/io_compat.dart';
-import '../../utils/platform_env.dart';
 import '../database_service.dart';
 import '../network/cancel_token.dart';
 import '../network/network_exception.dart';
 import '../network/network_guard.dart';
 import '../network/url_security_policy.dart';
-import '../network/web_proxy_config.dart';
-import '../web/web_offline_media_store.dart';
 import 'innertube/yt_innertube.dart';
 import 'yt_utils.dart';
 
@@ -642,19 +639,7 @@ class YtStreamResolver {
     CancelToken? cancelToken,
   }) async {
     if (kIsWeb) {
-      // 1. Priorité absolue au cache hors-ligne PWA (`/offline-media/tracks/<id>.m4a` servi en HTTP 206)
-      if ((track.isDownloaded &&
-              track.localFilePath != null &&
-              track.localFilePath!.startsWith('/offline-media/')) ||
-          await WebOfflineMediaStore.instance.hasOfflineTrack(track.id)) {
-        if (track.bitrate > 0) onBitrateResolved?.call(track.bitrate);
-        return AudioSource.uri(
-          WebProxyConfig.resolveRelative(WebProxyConfig.offlineTrackPath(track.id)),
-          tag: tag,
-        );
-      }
-
-      // 2. Flux HTTP direct non-YouTube
+      // 1. Flux HTTP direct non-YouTube
       final rawUrl = track.audioUrl.trim();
       if ((rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) &&
           !rawUrl.contains('googlevideo.com') &&
@@ -663,19 +648,14 @@ class YtStreamResolver {
         return AudioSource.uri(Uri.parse(rawUrl), tag: tag);
       }
 
-      // 3. Flux progressif Same-Origin via Edge Relay (`/api/stream?v=...`, Range 206 natif Safari)
+      // 2. Moteur YouTube IFrame invisible (IP locale de l'utilisateur, sans fallback /api/stream)
       if (cancelToken?.isCancelled == true) return null;
       final videoId = await resolveVideoId(track, cancelToken: cancelToken);
       if (cancelToken?.isCancelled == true || videoId == null || videoId.isEmpty) {
         return null;
       }
-      final streamUri = WebProxyConfig.streamUri(
-        videoId,
-        preferMp4: PlatformEnv.prefersAppleAudio,
-      );
-      if (streamUri == null) return null;
       onBitrateResolved?.call(128);
-      return AudioSource.uri(streamUri, tag: tag);
+      return AudioSource.uri(Uri(scheme: 'yt-iframe', path: videoId), tag: tag);
     }
 
     // 1. Priorité absolue au fichier local téléchargé (0ms, 100% hors-ligne)
@@ -837,16 +817,7 @@ class YtStreamResolver {
     @visibleForTesting Directory? downloadsDir,
   }) async {
     if (kIsWeb) {
-      final videoId = await resolveVideoId(track);
-      if (videoId == null || videoId.isEmpty) return null;
-      final streamUri = WebProxyConfig.streamUri(videoId, preferMp4: true);
-      if (streamUri == null) return null;
-      onBitrateResolved?.call(128);
-      return WebOfflineMediaStore.instance.downloadTrackAudio(
-        track.id,
-        streamUri,
-        onProgress: onProgress,
-      );
+      return null;
     }
 
     if (!_activeTrackDownloads.add(track.id)) {

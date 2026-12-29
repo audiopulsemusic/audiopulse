@@ -37,8 +37,10 @@ class _SettingsViewState extends State<SettingsView> {
           ViewHeroBanner(
             tagIcon: LucideIcons.sliders_horizontal,
             tagLabel: 'CONFIGURATION & SYSTÈME',
-            title: 'Paramètres & Stockage',
-            subtitle: 'Personnalisez la lecture, le téléchargement automatique et le cache.',
+            title: kIsWeb ? 'Paramètres' : 'Paramètres & Stockage',
+            subtitle: kIsWeb
+                ? 'Personnalisez la lecture et gérez vos données de session.'
+                : 'Personnalisez la lecture, le téléchargement automatique et le cache.',
             trailing: Text(
               'v${AppUpdateService.currentVersion}',
               style: const TextStyle(
@@ -68,25 +70,27 @@ class _SettingsViewState extends State<SettingsView> {
 
           const SizedBox(height: 24),
 
-          // Section 2: Téléchargement & Mode Hors-Ligne
-          _buildSectionTitle('TÉLÉCHARGEMENT & HORS-LIGNE'),
-          const SizedBox(height: 10),
-          _buildSettingsCard(
-            children: [
-              _buildSettingTile(
-                icon: LucideIcons.download,
-                title: 'Téléchargement automatique',
-                subtitle: 'Télécharge automatiquement en local chaque morceau écouté pour le mode hors-ligne.',
-                value: autoDownload,
-                onChanged: (val) => context.read<AudioProvider>().setAutoDownload(val),
-              ),
-            ],
-          ),
+          // Section 2: Téléchargement & Mode Hors-Ligne (natif uniquement)
+          if (!kIsWeb) ...[
+            _buildSectionTitle('TÉLÉCHARGEMENT & HORS-LIGNE'),
+            const SizedBox(height: 10),
+            _buildSettingsCard(
+              children: [
+                _buildSettingTile(
+                  icon: LucideIcons.download,
+                  title: 'Téléchargement automatique',
+                  subtitle: 'Télécharge automatiquement en local chaque morceau écouté pour le mode hors-ligne.',
+                  value: autoDownload,
+                  onChanged: (val) => context.read<AudioProvider>().setAutoDownload(val),
+                ),
+              ],
+            ),
 
-          const SizedBox(height: 24),
+            const SizedBox(height: 24),
+          ],
 
           // Section 3: Données & Réinitialisation (Rouge carmin mat maîtrisé)
-          _buildSectionTitle('STOCKAGE & DONNÉES'),
+          _buildSectionTitle(kIsWeb ? 'DONNÉES DE L\'APPLICATION' : 'STOCKAGE & DONNÉES'),
           const SizedBox(height: 10),
           _buildSettingsCard(
             children: [
@@ -229,7 +233,9 @@ class _SettingsViewState extends State<SettingsView> {
                             ),
                             SizedBox(height: 2),
                             Text(
-                              'Stockage local, traitement des données et flux réseau.',
+                              kIsWeb
+                                  ? 'Traitement des données et flux réseau.'
+                                  : 'Stockage local, traitement des données et flux réseau.',
                               style: TextStyle(
                                 fontSize: 12,
                                 color: AppTheme.textSecondary,
@@ -487,12 +493,16 @@ class _SettingsViewState extends State<SettingsView> {
                     ),
                     SizedBox(height: 16),
                     Text(
-                      '2. Stockage local sur votre appareil',
+                      kIsWeb
+                          ? '2. Données enregistrées dans votre navigateur'
+                          : '2. Stockage local sur votre appareil',
                       style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
                     ),
                     SizedBox(height: 6),
                     Text(
-                      'Votre bibliothèque, vos favoris, vos playlists, votre historique de recherche et vos fichiers mis en cache hors-ligne sont enregistrés exclusivement en local dans l\'espace privé de l\'application (SQLite & SharedPreferences).',
+                      kIsWeb
+                          ? 'Votre bibliothèque, vos favoris, vos playlists et votre historique de recherche sont enregistrés dans votre navigateur sans serveur tiers.'
+                          : 'Votre bibliothèque, vos favoris, vos playlists, votre historique de recherche et vos fichiers mis en cache hors-ligne sont enregistrés exclusivement en local dans l\'espace privé de l\'application (SQLite & SharedPreferences).',
                       style: TextStyle(fontSize: 13, color: AppTheme.textSecondary, height: 1.45),
                     ),
                     SizedBox(height: 16),

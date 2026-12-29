@@ -107,7 +107,7 @@ class PwaInstallPromptSheet extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             const Text(
-              'Sans PC ni expiration : profitez du plein écran OLED, du mode hors-ligne et des contrôles écran verrouillé / CarPlay.',
+              'Sans PC ni expiration : profitez du plein écran OLED et des contrôles écran verrouillé / CarPlay.',
               style: TextStyle(
                 fontSize: 12.5,
                 color: AppTheme.textSecondary,

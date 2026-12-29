@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -199,7 +200,7 @@ class TrackTile extends StatelessWidget {
                     ),
                   ),
                 )
-              else if (showDownloadButton)
+              else if (showDownloadButton && !kIsWeb)
                 if (downloadProg != null)
                   SizedBox(
                     width: 36,

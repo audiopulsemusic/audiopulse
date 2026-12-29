@@ -9,7 +9,6 @@ import 'package:provider/provider.dart';
 import 'providers/audio_provider.dart';
 import 'theme/app_theme.dart';
 import 'utils/platform_env.dart';
-import 'services/web/web_offline_media_store.dart';
 import 'widgets/bottom_nav.dart';
 import 'widgets/fullscreen_player.dart';
 import 'widgets/queue_drawer.dart';
@@ -80,10 +79,6 @@ Future<void> main() async {
       } catch (e) {
         debugPrint('AudioService init failed: $e');
       }
-    }
-
-    if (kIsWeb) {
-      unawaited(WebOfflineMediaStore.instance.requestPersistentStorage());
     }
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -137,15 +138,16 @@ class TrackActionsModal {
           iconColor: AppTheme.textSilver,
         ),
 
-        // 3. Télécharger ou Supprimer la musique (liste + local)
-        _buildPopupItem(
-          value: isDownloaded ? 'delete_track' : 'toggle_download',
-          icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
-          label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
-          iconColor: isDownloaded
-              ? AppTheme.accentDestructiveSoft
-              : AppTheme.textPrimary,
-        ),
+        // 3. Télécharger ou Supprimer la musique (natif uniquement pour le téléchargement)
+        if (!kIsWeb)
+          _buildPopupItem(
+            value: isDownloaded ? 'delete_track' : 'toggle_download',
+            icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
+            label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
+            iconColor: isDownloaded
+                ? AppTheme.accentDestructiveSoft
+                : AppTheme.textPrimary,
+          ),
 
         // 4. Accéder à l'artiste
         _buildPopupItem(
@@ -321,27 +323,28 @@ class TrackActionsModal {
                   },
                 ),
 
-                // 3. Télécharger ou Supprimer la musique (liste + local)
-                _buildActionTile(
-                  context: modalContext,
-                  icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
-                  label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
-                  subtitle: isDownloaded
-                      ? 'Supprimer de la liste et du stockage local'
-                      : 'Audio haute fidélité pour une écoute sans connexion',
-                  iconColor: isDownloaded
-                      ? AppTheme.accentDestructiveSoft
-                      : AppTheme.textPrimary,
-                  onTap: () {
-                    Navigator.of(modalContext).pop();
-                    _handleAction(
-                      context,
-                      isDownloaded ? 'delete_track' : 'toggle_download',
-                      track,
-                      isDownloaded,
-                    );
-                  },
-                ),
+                // 3. Télécharger ou Supprimer la musique (natif uniquement pour le téléchargement)
+                if (!kIsWeb)
+                  _buildActionTile(
+                    context: modalContext,
+                    icon: isDownloaded ? LucideIcons.trash : LucideIcons.download,
+                    label: isDownloaded ? 'Supprimer la musique' : 'Télécharger (Studio)',
+                    subtitle: isDownloaded
+                        ? 'Supprimer de la liste et du stockage local'
+                        : 'Audio haute fidélité pour une écoute sans connexion',
+                    iconColor: isDownloaded
+                        ? AppTheme.accentDestructiveSoft
+                        : AppTheme.textPrimary,
+                    onTap: () {
+                      Navigator.of(modalContext).pop();
+                      _handleAction(
+                        context,
+                        isDownloaded ? 'delete_track' : 'toggle_download',
+                        track,
+                        isDownloaded,
+                      );
+                    },
+                  ),
 
                 // 4. Accéder à l'artiste
                 _buildActionTile(
@@ -472,7 +475,12 @@ class TrackActionsModal {
 
       case 'delete_track':
         audio.deleteTrack(track.id, track);
-        _showToast(context, 'Suppression de "${track.title}" (liste et stockage local)...');
+        _showToast(
+          context,
+          kIsWeb
+              ? 'Suppression de "${track.title}" de la bibliothèque...'
+              : 'Suppression de "${track.title}" (liste et stockage local)...',
+        );
         break;
 
       case 'toggle_download':
@@ -596,7 +604,7 @@ class TrackActionsModal {
     required bool isApple,
   }) {
     final localPath = track.localFilePath?.trim().toLowerCase() ?? '';
-    if (track.isDownloaded && localPath.isNotEmpty) {
+    if (!kIsWeb && track.isDownloaded && localPath.isNotEmpty) {
       if (localPath.endsWith('.webm') || localPath.endsWith('.opus')) {
         return (format: 'Opus Audio (Pur)', container: '.webm / .opus (WebM Audio)');
       }

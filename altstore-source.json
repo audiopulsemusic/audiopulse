@@ -21,12 +21,21 @@
       "category": "music",
       "beta": false,
       "screenshotURLs": [],
-      "version": "2.1.1",
-      "versionDate": "2026-12-27",
-      "versionDescription": "Correctif lecture enchaînée en mode PWA (changement de morceau sans réutiliser l'audio précédent sur just_audio_web), partage des clients InnerTube/YouTube sur Web et mise à jour du cache Service Worker.",
-      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.1/AudioPulse.ipa",
-      "size": 13768020,
+      "version": "2.1.2",
+      "versionDate": "2026-12-29",
+      "versionDescription": "Moteur audio YouTube IFrame invisible en mode PWA (sans fallback /api/stream), suppression du téléchargement et de la gestion locale sur PWA uniquement, et purge du cache Service Worker (audiopulse-shell-v4). Applications natives iOS/Android inchangées.",
+      "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.2/AudioPulse.ipa",
+      "size": 13767317,
       "versions": [
+        {
+          "version": "2.1.2",
+          "buildVersion": "14",
+          "date": "2026-12-29",
+          "size": 13767317,
+          "sha256": "7ee0aac2b12ec58e7276ec865146159427ad2c06394ed33b3c2ddbfda43dcee9",
+          "localizedDescription": "Moteur audio YouTube IFrame invisible en mode PWA (sans fallback /api/stream), suppression du téléchargement et de la gestion locale sur PWA uniquement, et purge du cache Service Worker (audiopulse-shell-v4). Applications natives iOS/Android inchangées.",
+          "downloadURL": "https://github.com/audiopulsemusic/audiopulse/releases/download/v2.1.2/AudioPulse.ipa"
+        },
         {
           "version": "2.1.1",
           "buildVersion": "13",

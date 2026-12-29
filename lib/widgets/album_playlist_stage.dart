@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -284,67 +285,69 @@ class AlbumPlaylistStage extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ElevatedButton.icon(
-                            onPressed: (isAllDownloaded || isBatchDownloading)
-                                ? null
-                                : () {
-                                    context.read<AudioProvider>().downloadTracksBatch(
-                                          tracks,
-                                          albumTitle: title,
-                                          coverUrl: coverUrl,
-                                        );
-                                  },
-                            icon: isBatchDownloading
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: AppTheme.accentPure,
+                        if (!kIsWeb) ...[
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              onPressed: (isAllDownloaded || isBatchDownloading)
+                                  ? null
+                                  : () {
+                                      context.read<AudioProvider>().downloadTracksBatch(
+                                            tracks,
+                                            albumTitle: title,
+                                            coverUrl: coverUrl,
+                                          );
+                                    },
+                              icon: isBatchDownloading
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: AppTheme.accentPure,
+                                      ),
+                                    )
+                                  : Icon(
+                                      isAllDownloaded
+                                          ? LucideIcons.circle_check
+                                          : LucideIcons.download,
+                                      size: 14,
                                     ),
-                                  )
-                                : Icon(
-                                    isAllDownloaded
-                                        ? LucideIcons.circle_check
-                                        : LucideIcons.download,
-                                    size: 14,
+                              label: Text(
+                                isAllDownloaded
+                                    ? 'Téléchargé'
+                                    : isBatchDownloading
+                                        ? '$downloadedCount/${tracks.length}'
+                                        : 'Tout télécharger',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                              ),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: isAllDownloaded
+                                    ? const Color(0x22FFFFFF)
+                                    : const Color(0x12FFFFFF),
+                                disabledBackgroundColor: isAllDownloaded
+                                    ? const Color(0x22FFFFFF)
+                                    : const Color(0x0EFFFFFF),
+                                foregroundColor: AppTheme.textPrimary,
+                                disabledForegroundColor: isAllDownloaded
+                                    ? AppTheme.textPrimary
+                                    : AppTheme.textSecondary,
+                                elevation: 0,
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(999),
+                                  side: BorderSide(
+                                    color: isAllDownloaded
+                                        ? AppTheme.borderSpecular
+                                        : const Color(0x2EFFFFFF),
                                   ),
-                            label: Text(
-                              isAllDownloaded
-                                  ? 'Téléchargé'
-                                  : isBatchDownloading
-                                      ? '$downloadedCount/${tracks.length}'
-                                      : 'Tout télécharger',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                            ),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: isAllDownloaded
-                                  ? const Color(0x22FFFFFF)
-                                  : const Color(0x12FFFFFF),
-                              disabledBackgroundColor: isAllDownloaded
-                                  ? const Color(0x22FFFFFF)
-                                  : const Color(0x0EFFFFFF),
-                              foregroundColor: AppTheme.textPrimary,
-                              disabledForegroundColor: isAllDownloaded
-                                  ? AppTheme.textPrimary
-                                  : AppTheme.textSecondary,
-                              elevation: 0,
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(999),
-                                side: BorderSide(
-                                  color: isAllDownloaded
-                                      ? AppTheme.borderSpecular
-                                      : const Color(0x2EFFFFFF),
                                 ),
                               ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ],

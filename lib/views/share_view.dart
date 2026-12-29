@@ -653,7 +653,7 @@ class _ShareViewState extends State<ShareView> {
           title = 'Installation instantanée sans PC (Web App Safari)';
           steps = '1. Scannez ce QR code avec l\'appareil photo de l\'iPhone pour ouvrir Safari.\n'
               '2. Touchez le bouton Partager en bas de l\'écran puis « Sur l\'écran d\'accueil ».\n'
-              '3. Ouvrez Audio Pulse depuis l\'icône : plein écran OLED, hors-ligne et zéro expiration.';
+              '3. Ouvrez Audio Pulse depuis l\'icône : plein écran OLED et zéro expiration.';
         case IosShareMode.ipaDirect:
           title = 'Installation manuelle (.ipa / Sideloadly)';
           steps = '1. Scannez ce QR code pour télécharger AudioPulse.ipa dans Fichiers (ou copiez le lien vers un Mac/PC).\n'

@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:audiopulse_flutter/services/audio_player_service.dart';
 import 'package:audiopulse_flutter/services/network/web_proxy_config.dart';
 import 'package:audiopulse_flutter/utils/platform_env.dart';
 
@@ -50,30 +51,12 @@ void main() {
       expect(rewritten.extraHeaders, isEmpty);
     });
 
-    test('builds valid /api/stream URI and rejects malformed video IDs', () {
-      final uri = WebProxyConfig.streamUri('dQw4w9WgXcQ');
-      expect(uri, isNotNull);
-      expect(uri!.path, '/api/stream');
-      expect(uri.queryParameters['v'], 'dQw4w9WgXcQ');
-      expect(uri.queryParameters['format'], 'mp4');
-
-      expect(WebProxyConfig.streamUri('../evil'), isNull);
-      expect(WebProxyConfig.streamUri('short'), isNull);
-      expect(WebProxyConfig.streamUri(''), isNull);
-    });
-
-    test('rewrites allowlisted image hosts and preserves offline-media URLs', () {
+    test('rewrites allowlisted image hosts and rejects untrusted hosts', () {
       const ytThumb = 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg';
       final proxied = WebProxyConfig.rewriteImageUrl(ytThumb, forceWeb: true);
       final parsed = Uri.parse(proxied);
       expect(parsed.path, '/api/img');
       expect(parsed.queryParameters['u'], ytThumb);
-
-      const offlineCover = '/offline-media/covers/abc123.jpg';
-      expect(
-        WebProxyConfig.rewriteImageUrl(offlineCover, forceWeb: true),
-        offlineCover,
-      );
 
       // Non-allowlisted host is returned unchanged (no open proxy)
       const untrusted = 'https://evil.example.com/pic.jpg';
@@ -82,15 +65,32 @@ void main() {
         untrusted,
       );
     });
+  });
 
-    test('builds virtual offline media paths', () {
+  group('AudioPlayerService.extractYtIframeVideoId', () {
+    test('extracts case-sensitive 11-char videoId from yt-iframe URI path', () {
+      final uri = Uri(scheme: 'yt-iframe', path: 'khnokW3Mw24');
+      expect(AudioPlayerService.extractYtIframeVideoId(uri), 'khnokW3Mw24');
+    });
+
+    test('rejects invalid schemes and malformed IDs', () {
       expect(
-        WebProxyConfig.offlineTrackPath('dQw4w9WgXcQ'),
-        '/offline-media/tracks/dQw4w9WgXcQ.m4a',
+        AudioPlayerService.extractYtIframeVideoId(
+          Uri.parse('https://example.com/khnokW3Mw24'),
+        ),
+        isNull,
       );
       expect(
-        WebProxyConfig.offlineCoverPath('hash_123'),
-        '/offline-media/covers/hash_123.jpg',
+        AudioPlayerService.extractYtIframeVideoId(
+          Uri(scheme: 'yt-iframe', path: 'short'),
+        ),
+        isNull,
+      );
+      expect(
+        AudioPlayerService.extractYtIframeVideoId(
+          Uri(scheme: 'yt-iframe', path: '../evil1234'),
+        ),
+        isNull,
       );
     });
   });

@@ -97,22 +97,6 @@ class AppNetworkImage extends StatelessWidget {
       );
     }
 
-    // Sur Web PWA, les pochettes hors-ligne sont servies par le Service Worker sous `/offline-media/...`
-    if (kIsWeb && cleanUrl.startsWith('/offline-media/')) {
-      return ClipRRect(
-        borderRadius: effectiveRadius,
-        child: Image.network(
-          WebProxyConfig.resolveRelative(cleanUrl).toString(),
-          width: width,
-          height: height,
-          fit: fit,
-          cacheWidth: calculatedCacheWidth,
-          cacheHeight: calculatedCacheHeight,
-          errorBuilder: (_, _, _) => _buildFallback(),
-        ),
-      );
-    }
-
     // Si un chemin de fichier local est introuvable sur disque, afficher directement le fallback
     if (cleanUrl.startsWith('/') || cleanUrl.startsWith('file://')) {
       return ClipRRect(

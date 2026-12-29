@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
@@ -883,14 +884,29 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
 
                               const SizedBox(width: 6),
 
-                              // File d'attente (angles tendus = 8.0)
+                              // File d'attente (angles droits concentriques sur Web sans bouton Télécharger)
                               Expanded(
                                 child: InkWell(
                                   onTap: () =>
                                       _openSecondaryPage(audio, track, 1),
-                                  borderRadius: BorderRadius.circular(
-                                    BottomNavBar.tightCornerRadius,
-                                  ),
+                                  borderRadius: kIsWeb
+                                      ? const BorderRadius.only(
+                                          topLeft: Radius.circular(
+                                            BottomNavBar.tightCornerRadius,
+                                          ),
+                                          topRight: Radius.circular(
+                                            BottomNavBar.arcCornerRadius,
+                                          ),
+                                          bottomLeft: Radius.circular(
+                                            BottomNavBar.tightCornerRadius,
+                                          ),
+                                          bottomRight: Radius.circular(
+                                            BottomNavBar.arcCornerRadius,
+                                          ),
+                                        )
+                                      : BorderRadius.circular(
+                                          BottomNavBar.tightCornerRadius,
+                                        ),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       vertical: 11,
@@ -898,9 +914,24 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
                                     ),
                                     decoration: BoxDecoration(
                                       color: const Color(0x14FFFFFF),
-                                      borderRadius: BorderRadius.circular(
-                                        BottomNavBar.tightCornerRadius,
-                                      ),
+                                      borderRadius: kIsWeb
+                                          ? const BorderRadius.only(
+                                              topLeft: Radius.circular(
+                                                BottomNavBar.tightCornerRadius,
+                                              ),
+                                              topRight: Radius.circular(
+                                                BottomNavBar.arcCornerRadius,
+                                              ),
+                                              bottomLeft: Radius.circular(
+                                                BottomNavBar.tightCornerRadius,
+                                              ),
+                                              bottomRight: Radius.circular(
+                                                BottomNavBar.arcCornerRadius,
+                                              ),
+                                            )
+                                          : BorderRadius.circular(
+                                              BottomNavBar.tightCornerRadius,
+                                            ),
                                       border: Border.all(
                                         color: const Color(0x24FFFFFF),
                                         width: 0.75,
@@ -940,9 +971,10 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
                                 ),
                               ),
 
-                              const SizedBox(width: 6),
+                              if (!kIsWeb) ...[
+                                const SizedBox(width: 6),
 
-                              // Télécharger (angles droits concentriques = 21.0)
+                                // Télécharger (angles droits concentriques = 21.0)
                               Expanded(
                                 child: InkWell(
                                   onTap: () =>
@@ -1032,6 +1064,7 @@ class _FullScreenPlayerState extends State<FullScreenPlayer>
                                   ),
                                 ),
                               ),
+                              ],
                             ],
                           ),
                         ),

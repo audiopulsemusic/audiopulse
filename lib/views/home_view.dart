@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import 'package:provider/provider.dart';
@@ -266,7 +267,9 @@ class _HomeViewState extends State<HomeView> {
                 tagIcon: LucideIcons.library,
                 tagLabel: 'BIBLIOTHÈQUE UNIFIÉE',
                 title: 'Bibliothèque',
-                subtitle: 'Vos musiques, artistes et albums sauvegardés et hors-ligne.',
+                subtitle: kIsWeb
+                    ? 'Vos musiques, artistes et albums sauvegardés.'
+                    : 'Vos musiques, artistes et albums sauvegardés et hors-ligne.',
                 trailing: Text(
                   '${allTracks.length} titres',
                   style: const TextStyle(

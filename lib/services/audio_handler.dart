@@ -102,6 +102,8 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
   Future<void> Function()? onPlay;
   Future<void> Function()? onPause;
+  Future<void> Function(Duration position)? onSeek;
+  Future<void> Function()? onStop;
   Future<void> Function()? onSkipToNext;
   Future<void> Function()? onSkipToPrevious;
   Future<void> Function(int index)? onSkipToQueueItem;
@@ -195,6 +197,43 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     _isTransitioningTrack = false;
     _errorMessage = message;
     _broadcastState();
+  }
+
+  /// Synchronise la MediaSession lorsqu'un moteur externe (YouTube IFrame Web)
+  /// assure la lecture à la place de `just_audio`.
+  void syncExternalState({
+    required bool playing,
+    required ProcessingState processingState,
+    required Duration position,
+    Duration? duration,
+  }) {
+    if (playing && processingState == ProcessingState.ready) {
+      _isTransitioningTrack = false;
+      _errorMessage = null;
+    }
+    if (duration != null && duration > Duration.zero) {
+      final currentItem = mediaItem.valueOrNull;
+      if (currentItem != null &&
+          (currentItem.duration == null ||
+              currentItem.duration == Duration.zero)) {
+        mediaItem.add(currentItem.copyWith(duration: duration));
+      }
+    }
+    final AudioProcessingState mappedState = switch (processingState) {
+      ProcessingState.idle =>
+        _hasActiveSession ? AudioProcessingState.ready : AudioProcessingState.idle,
+      ProcessingState.loading => AudioProcessingState.loading,
+      ProcessingState.buffering => AudioProcessingState.buffering,
+      ProcessingState.ready => AudioProcessingState.ready,
+      ProcessingState.completed => AudioProcessingState.completed,
+    };
+    playbackState.add(playbackState.value.copyWith(
+      playing: playing || _isTransitioningTrack,
+      processingState:
+          _isTransitioningTrack ? AudioProcessingState.loading : mappedState,
+      updatePosition: position,
+      bufferedPosition: position,
+    ));
   }
 
   /// Synchronise les états favori / aléatoire / répétition vers la MediaSession.
@@ -1473,6 +1512,10 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
 
   @override
   Future<void> seek(Duration position) async {
+    if (onSeek != null) {
+      await onSeek!(position);
+      return;
+    }
     await _player.seek(position);
     _broadcastState();
   }
@@ -1482,7 +1525,11 @@ class AudioPulseHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
     _isTransitioningTrack = false;
     _hasActiveSession = false;
     _errorMessage = null;
-    await _player.stop();
+    if (onStop != null) {
+      await onStop!();
+    } else {
+      await _player.stop();
+    }
     playbackState.add(playbackState.value.copyWith(
       processingState: AudioProcessingState.idle,
       playing: false,

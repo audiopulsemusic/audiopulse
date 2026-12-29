@@ -15,7 +15,6 @@ import '../data/mock_data.dart';
 import '../utils/file_image_compat.dart';
 import '../utils/io_compat.dart';
 import '../utils/platform_env.dart';
-import '../services/web/web_offline_media_store.dart';
 import '../services/audio_handler.dart';
 import '../services/audio_player_service.dart';
 import '../services/database_service.dart';
@@ -204,6 +203,8 @@ class AudioProvider extends ChangeNotifier {
       }
     };
     handler.onPause = () => pause();
+    handler.onSeek = (position) => seek(position);
+    handler.onStop = () => _playerService.stop();
     handler.onSkipToNext = () => playNext();
     handler.onSkipToPrevious = () => playPrevious();
     handler.onSkipToQueueItem = (index) => skipToQueueItem(index);
@@ -606,6 +607,14 @@ class AudioProvider extends ChangeNotifier {
       // sans déclencher notifyListeners() sur tout l'arbre de widgets chaque seconde.
       if (pos.inSeconds != prevSeconds || pos == Duration.zero) {
         positionNotifier.value = pos;
+        if (kIsWeb && _playerService.isUsingWebIframe) {
+          _activeHandler?.syncExternalState(
+            playing: _isPlaying,
+            processingState: _playerService.processingState,
+            position: pos,
+            duration: _duration > Duration.zero ? _duration : null,
+          );
+        }
         if (_isPlaying &&
             _currentTrack != null &&
             (pos.inSeconds - _lastSavedPositionSec).abs() >= 10) {
@@ -651,6 +660,14 @@ class AudioProvider extends ChangeNotifier {
 
       if (processingState == ProcessingState.completed) {
         unawaited(_handlePlaybackCompleted());
+      }
+      if (kIsWeb && _playerService.isUsingWebIframe) {
+        _activeHandler?.syncExternalState(
+          playing: playing,
+          processingState: processingState,
+          position: _currentPosition,
+          duration: _duration > Duration.zero ? _duration : null,
+        );
       }
     });
   }
@@ -720,13 +737,14 @@ class AudioProvider extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (_isDisposed) return;
-      _autoDownload = prefs.getBool('pref_auto_download') ?? false;
+      _autoDownload = kIsWeb ? false : (prefs.getBool('pref_auto_download') ?? false);
       _autoPlayNext = prefs.getBool('pref_auto_play_next') ?? true;
       notifyListeners();
     } catch (_) {}
   }
 
   void setAutoDownload(bool val) {
+    if (kIsWeb) return;
     _autoDownload = val;
     notifyListeners();
     SharedPreferences.getInstance()
@@ -1525,8 +1543,8 @@ class AudioProvider extends ChangeNotifier {
       await pause();
     } else {
       if (_currentTrack != null &&
-          (_playerService.player.processingState == ProcessingState.idle ||
-              _playerService.player.audioSource == null)) {
+          (_playerService.processingState == ProcessingState.idle ||
+              !_playerService.hasActiveSource)) {
         await playTrack(_currentTrack!);
       } else {
         await _playerService.play();
@@ -1841,10 +1859,8 @@ class AudioProvider extends ChangeNotifier {
                         ) ??
                         _placeholderTrack(trackId))));
 
-    // 1. Delete local audio file if present (disk on native, Cache Storage on Web PWA)
-    if (kIsWeb) {
-      await WebOfflineMediaStore.instance.deleteOfflineTrack(trackId);
-    } else if (current.localFilePath != null && current.localFilePath!.isNotEmpty) {
+    // 1. Delete local audio file if present (native platforms only)
+    if (!kIsWeb && current.localFilePath != null && current.localFilePath!.isNotEmpty) {
       try {
         final file = File(current.localFilePath!);
         if (await file.exists()) await file.delete();
@@ -1894,7 +1910,7 @@ class AudioProvider extends ChangeNotifier {
 
   // Local Download & File Storage Action (routes through DownloadController)
   Future<void> toggleDownload(String trackId, [Track? explicitTrack]) async {
-    if (_isDisposed) return;
+    if (_isDisposed || kIsWeb) return;
     final Track current = explicitTrack ??
         libraryController.trackById(trackId) ??
         (_currentTrack?.id == trackId
@@ -1907,9 +1923,7 @@ class AudioProvider extends ChangeNotifier {
                         _placeholderTrack(trackId))));
 
     if (current.isDownloaded) {
-      if (kIsWeb) {
-        await WebOfflineMediaStore.instance.deleteOfflineTrack(trackId);
-      } else if (current.localFilePath != null) {
+      if (current.localFilePath != null) {
         try {
           final file = File(current.localFilePath!);
           if (await file.exists()) await file.delete();
@@ -2125,7 +2139,7 @@ class AudioProvider extends ChangeNotifier {
     String? albumTitle,
     String? coverUrl,
   }) async {
-    if (_isDisposed || tracks.isEmpty) return 0;
+    if (_isDisposed || kIsWeb || tracks.isEmpty) return 0;
 
     final pending = <Track>[];
     for (final track in tracks) {
@@ -2210,6 +2224,7 @@ class AudioProvider extends ChangeNotifier {
 
   // Téléchargement complet d'un album ou d'une playlist
   Future<void> downloadAlbum(Album album) async {
+    if (_isDisposed || kIsWeb) return;
     List<Track> tracksToDownload = album.tracks;
     if (tracksToDownload.isEmpty) {
       final details = await _fetchService.fetchAlbumDetailsAndTracks(Track(

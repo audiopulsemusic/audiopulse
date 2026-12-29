@@ -33,8 +33,6 @@ class WebProxyConfig {
     'youtubei.googleapis.com',
   };
 
-  static final RegExp _videoIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
-
   static String get _cleanBase {
     final trimmed = proxyBase.trim();
     if (trimmed.isEmpty) return '';
@@ -43,8 +41,8 @@ class WebProxyConfig {
         : trimmed;
   }
 
-  /// Resolves a relative `/api/...` or `/offline-media/...` path to an absolute
-  /// URI on Web (using `Uri.base` when same-origin), or null if invalid.
+  /// Resolves a relative `/api/...` path to an absolute URI on Web
+  /// (using `Uri.base` when same-origin).
   static Uri resolveRelative(String path, [Map<String, String>? queryParameters]) {
     final cleanPath = path.startsWith('/') ? path : '/$path';
     if (_cleanBase.isNotEmpty) {
@@ -111,22 +109,12 @@ class WebProxyConfig {
     return (uri: rewrittenUri, extraHeaders: forwarded);
   }
 
-  /// Builds the Same-Origin progressive HTTP Range streaming URI for [videoId].
-  static Uri? streamUri(String videoId, {bool preferMp4 = true}) {
-    final cleanId = videoId.trim();
-    if (!_videoIdRegex.hasMatch(cleanId)) return null;
-    return resolveRelative('/api/stream', <String, String>{
-      'v': cleanId,
-      if (preferMp4) 'format': 'mp4',
-    });
-  }
-
   /// Rewrites external artwork URLs through `/api/img` on Web so CanvasKit/Wasm
   /// can render textures & extract dominant colors without CORS `SecurityError`.
   static String rewriteImageUrl(String rawUrl, {bool forceWeb = false}) {
     final clean = rawUrl.trim();
     if ((!kIsWeb && !forceWeb) || clean.isEmpty) return clean;
-    if (clean.startsWith('/offline-media/') || clean.startsWith('/api/img')) {
+    if (clean.startsWith('/api/img')) {
       return clean;
     }
     final uri = Uri.tryParse(clean);
@@ -134,12 +122,4 @@ class WebProxyConfig {
     if (!allowedImageHosts.contains(uri.host.toLowerCase())) return clean;
     return resolveRelative('/api/img', <String, String>{'u': clean}).toString();
   }
-
-  /// Virtual same-origin URL served from `Cache Storage` by `web/pwa_sw.js`
-  /// with full HTTP 206 Partial Content Range support for offline Safari playback.
-  static String offlineTrackPath(String trackId) =>
-      '/offline-media/tracks/${Uri.encodeComponent(trackId)}.m4a';
-
-  static String offlineCoverPath(String hash) =>
-      '/offline-media/covers/$hash.jpg';
 }
