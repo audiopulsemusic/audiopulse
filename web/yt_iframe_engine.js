@@ -188,7 +188,7 @@
         player = new window.YT.Player('ap-yt-player', {
           width: '200',
           height: '200',
-          host: 'https://www.youtube.com',
+          host: 'https://www.youtube-nocookie.com',
           playerVars: {
             playsinline: 1,
             controls: 0,
